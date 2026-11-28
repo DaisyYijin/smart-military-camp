@@ -44,6 +44,19 @@ public class OpLogInterceptor implements HandlerInterceptor {
         MODULE_NAMES.put("backup", "备份恢复");
         MODULE_NAMES.put("auth", "账号认证");
         MODULE_NAMES.put("accounts", "账号管理");
+        // 此前缺失的模块:日志里出现"新增organization/新增absence"这类小白看不懂的英文组合
+        MODULE_NAMES.put("absence", "在外登记");
+        MODULE_NAMES.put("organization", "组织");
+        MODULE_NAMES.put("message", "站内信");
+        MODULE_NAMES.put("approval", "审批");
+        MODULE_NAMES.put("military", "军事考核");
+        MODULE_NAMES.put("makeup", "补课登记");
+        MODULE_NAMES.put("report", "数据上报");
+        MODULE_NAMES.put("preferences", "仪表盘布局");
+        MODULE_NAMES.put("fitness-matrix", "体能标准");
+        MODULE_NAMES.put("fitness-std", "体能标准");
+        MODULE_NAMES.put("phone", "手机设备");
+        MODULE_NAMES.put("vehicle-fault", "车辆故障记录");
     }
 
     private final LogService logService;
@@ -94,6 +107,55 @@ public class OpLogInterceptor implements HandlerInterceptor {
         for (String t : subTables) {
             NAME_SQL.put(t, "SELECT (SELECT name FROM personnel WHERE id=x.personnel_id) FROM " + t + " x WHERE x.id=?");
         }
+        NAME_SQL.put("organization", "SELECT name FROM organization WHERE id=?");
+        NAME_SQL.put("organization-member", "SELECT (SELECT name FROM personnel WHERE id=m.personnel_id) FROM organization_member m WHERE m.id=?");
+        NAME_SQL.put("absence", "SELECT (SELECT name FROM personnel WHERE id=a.personnel_id) || '(' || a.leave_date || '离开)' FROM absence_record a WHERE a.id=?");
+        NAME_SQL.put("makeup", "SELECT (SELECT name FROM personnel WHERE id=m.personnel_id) || '(' || m.makeup_date || '补课)' FROM makeup_record m WHERE m.id=?");
+        NAME_SQL.put("message", "SELECT COALESCE(NULLIF(title,''), substr(content,1,20)) FROM message WHERE id=?");
+        NAME_SQL.put("vehicle-fault", "SELECT fault_date || ' ' || description FROM vehicle_fault_history WHERE id=?");
+    }
+
+    /** 动词性子路径的人话动作名(键=模块/子路径),优先于通用的增删改命名 */
+    private static final Map<String, String> SUB_ACTION_NAMES = new HashMap<String, String>();
+
+    static {
+        SUB_ACTION_NAMES.put("absence/postpone", "延期在外登记");
+        SUB_ACTION_NAMES.put("absence/return", "登记归队");
+        SUB_ACTION_NAMES.put("approval/approve", "审批通过");
+        SUB_ACTION_NAMES.put("approval/reject", "审批驳回");
+        SUB_ACTION_NAMES.put("message/read", "标记消息已读");
+        SUB_ACTION_NAMES.put("message/read-all", "全部标为已读");
+        SUB_ACTION_NAMES.put("report/import", "接收下级上报数据");
+        SUB_ACTION_NAMES.put("report/check", "校验上报数据");
+        SUB_ACTION_NAMES.put("report/preview", "预览上报数据");
+        SUB_ACTION_NAMES.put("organization/members/reorder", "调整组织成员排序");
+    }
+
+    /**
+     * 从 URI 段解析日志用的 {模块键, 记录ID, 取名键}。
+     * 组织成员(/api/organization/{orgId}/members/{id})与车辆故障(/api/vehicle/{vid}/fault-history/{id})
+     * 修正到子记录本身的 ID,让日志详情显示成员姓名/故障内容,而不是组织 ID 或车辆 ID。
+     */
+    private static String[] resolveTarget(String[] parts) {
+        String moduleKey = parts.length > 2 ? parts[2] : "";
+        String sub = parts.length > 3 ? parts[3] : "";
+        if ("sub".equals(moduleKey) && parts.length > 4) {
+            moduleKey = sub;
+            sub = parts[4];
+        }
+        String seg4 = parts.length > 4 ? parts[4] : "";
+        String seg5 = parts.length > 5 ? parts[5] : "";
+        String nameKey = moduleKey;
+        if ("organization".equals(moduleKey) && "members".equals(seg4) && seg5.matches("[0-9]+")) {
+            sub = seg5;
+            nameKey = "organization-member"; // 成员取名走人员表,组织 ID 12 不是成员 ID
+        }
+        if ("vehicle".equals(moduleKey) && "fault-history".equals(seg4) && seg5.matches("[0-9]+")) {
+            moduleKey = "vehicle-fault";
+            sub = seg5;
+            nameKey = "vehicle-fault";
+        }
+        return new String[]{moduleKey, sub, nameKey};
     }
 
     /** 修改/删除前预取记录名称,挂到请求属性上供 afterCompletion 写日志 */
@@ -101,18 +163,17 @@ public class OpLogInterceptor implements HandlerInterceptor {
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
         try {
             String method = request.getMethod();
-            if (!"PUT".equalsIgnoreCase(method) && !"DELETE".equalsIgnoreCase(method)) {
-                return true;
+            boolean writeish = "PUT".equalsIgnoreCase(method) || "DELETE".equalsIgnoreCase(method)
+                    || "POST".equalsIgnoreCase(method);
+            if (!writeish) {
+                return true; // 读路径不预取,避免多余查询
             }
             String uri = request.getRequestURI();
             String[] parts = uri == null ? new String[0] : uri.split("/");
-            String moduleKey = parts.length > 2 ? parts[2] : "";
-            String sub = parts.length > 3 ? parts[3] : "";
-            if ("sub".equals(moduleKey) && parts.length > 4) {
-                moduleKey = sub;
-                sub = parts[4];
-            }
-            String sql = NAME_SQL.get(moduleKey);
+            String[] target = resolveTarget(parts);
+            String moduleKey = target[0];
+            String sub = target[1];
+            String sql = NAME_SQL.get(target[2]);
             if (sql == null || sub == null || !sub.matches("[0-9]+")) {
                 return true;
             }
@@ -149,20 +210,37 @@ public class OpLogInterceptor implements HandlerInterceptor {
             }
 
             String[] parts = uri.split("/"); // ["", "api", module, sub...]
-            String moduleKey = parts.length > 2 ? parts[2] : "";
-            String sub = parts.length > 3 ? parts[3] : "";
-            if ("sub".equals(moduleKey) && parts.length > 3) {
-                // /api/sub/<人员子记录类型>/<id>
-                moduleKey = sub;
-                sub = parts.length > 4 ? parts[4] : "";
-            }
+            String[] target = resolveTarget(parts);
+            String moduleKey = target[0];
+            String sub = target[1];
+            String seg4 = parts.length > 4 ? parts[4] : "";
             String moduleName = MODULE_NAMES.containsKey(moduleKey) ? MODULE_NAMES.get(moduleKey) : moduleKey;
+
+            // 组织建设子资源按子资源语义命名(新增组织成员/修改组织显示列),而不是"新增organization"
+            if ("organization".equals(moduleKey) && "members".equals(seg4)) {
+                moduleName = "组织成员";
+            } else if ("organization".equals(moduleKey) && "columns".equals(seg4)) {
+                moduleName = "组织显示列";
+            }
+
+            // 动词性子路径(延期/归队/审批/已读/接收上报/成员排序…)用专门的人话动作名
+            String seg5 = parts.length > 5 ? parts[5] : "";
+            String subAction = null;
+            if (!seg4.isEmpty()) {
+                if (!seg5.isEmpty()) subAction = SUB_ACTION_NAMES.get(moduleKey + "/" + seg4 + "/" + seg5);
+                if (subAction == null) subAction = SUB_ACTION_NAMES.get(moduleKey + "/" + seg4);
+            } else {
+                subAction = SUB_ACTION_NAMES.get(moduleKey + "/" + sub);
+            }
 
             String action;
             String detail;
             if (isExport) {
-                action = exportAction(moduleKey, sub, moduleName);
+                action = exportAction(moduleKey, sub, seg4, moduleName);
                 detail = "Excel导出";
+            } else if (subAction != null) {
+                action = subAction;
+                detail = sub.matches("[0-9]+") ? recordDetail(request, sub) : "";
             } else if (sub.equals("import-excel") || sub.equals("import")) {
                 action = "导入" + moduleName;
                 detail = "Excel导入";
@@ -171,7 +249,7 @@ public class OpLogInterceptor implements HandlerInterceptor {
                 detail = "备份管理";
             } else if ("POST".equalsIgnoreCase(method)) {
                 action = "新增" + moduleName;
-                detail = sub.isEmpty() ? "" : "ID " + sub;
+                detail = recordDetail(request, sub);
             } else if ("PUT".equalsIgnoreCase(method)) {
                 action = "修改" + moduleName;
                 detail = recordDetail(request, sub);
@@ -222,13 +300,19 @@ public class OpLogInterceptor implements HandlerInterceptor {
         return "ID " + sub;
     }
 
-    /** 导出动作名:点名册/花名册不以 /export 结尾,单独命名;其余按模块名 */
-    private static String exportAction(String moduleKey, String sub, String moduleName) {
+    /** 导出动作名:点名册/花名册/组织名册等不以 /export 结尾,单独命名;其余按模块名 */
+    private static String exportAction(String moduleKey, String sub, String seg4, String moduleName) {
         if ("personnel".equals(moduleKey) && "rollcall".equals(sub)) {
             return "导出点名册";
         }
         if ("personnel".equals(moduleKey) && "roster".equals(sub)) {
             return "导出花名册";
+        }
+        if ("organization".equals(moduleKey) && "roster".equals(seg4)) {
+            return "导出组织名册";
+        }
+        if ("report".equals(moduleKey) && "leave-absence".equals(sub)) {
+            return "导出休假在外汇总";
         }
         return "导出" + moduleName;
     }

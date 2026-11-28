@@ -8998,6 +8998,24 @@ function logView() {
   var root = h('div');
   var pagerBox = h('div');
   var table = h('table', { class: 'grid' });
+  // 历史日志兼容:旧版本把英文模块名写进了操作列(如"新增organization"),
+  // 展示时统一翻译成中文,新记录写入侧已是中文(见 OpLogInterceptor)
+  var LEGACY_MODULE_CN = {
+    organization: '组织', absence: '在外登记', message: '站内信', approval: '审批',
+    military: '军事考核', makeup: '补课登记', report: '数据上报', preferences: '仪表盘布局',
+    'fitness-matrix': '体能标准', 'fitness-std': '体能标准', phone: '手机设备',
+    'vehicle-fault': '车辆故障记录', 'item-loans': '物品借还', 'leave-plan': '休假计划',
+    'double-excellence': '双争评比', 'annual-appraisal': '年度考评', 'position-history': '任职经历',
+    'reward-punish': '奖惩情况', 'fitness': '体能考核', 'equipment': '装备管理',
+    'material': '物资管理', 'vehicle': '车辆管理', 'personnel': '人员管理',
+    'dict': '数据字典', 'departments': '单位管理', 'setting': '系统设置', 'backup': '备份恢复',
+    'accounts': '账号管理', 'auth': '账号认证', 'dashboard': '仪表盘', 'leave': '休假管理',
+    'children': '子女信息', 'family': '家庭成员', 'driver': '驾驶证', 'card': '个人卡号',
+    'pvehicle': '私家车', 'housing': '住房情况'
+  };
+  function cnAction(action) {
+    return String(action || '').replace(/[A-Za-z][a-z-]+/g, function (k) { return LEGACY_MODULE_CN[k] || k; });
+  }
 
   function load() {
     var q = { page: state.page, size: state.size };
@@ -9015,7 +9033,7 @@ function logView() {
             return '<tr><td>' + esc(r.created_at) + '</td>'
               + '<td>' + esc(r.username || '-') + '</td>'
               + '<td>' + esc(r.ip || '-') + '</td>'
-              + '<td>' + esc(r.action) + '</td>'
+              + '<td>' + esc(cnAction(r.action)) + '</td>'
               + '<td>' + esc(r.detail || '') + '</td></tr>';
           }).join('') : '<tr><td colspan="5" class="empty-row">暂无日志</td></tr>')
         + '</tbody>';
