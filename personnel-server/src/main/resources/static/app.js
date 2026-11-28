@@ -723,10 +723,34 @@ function makeDropdown(opts, placeholder) {
     if (scroll && act && act.scrollIntoView) { try { act.scrollIntoView({ block: 'nearest' }); } catch (err) { /* 独立环境无滚动 */ } }
   }
 
+  // 视口定位:把列表钉到按钮旁(fixed),避免被弹窗滚动区域裁剪。
+  // focus 引发的容器滚动、弹窗入场动画都会让单次同步测量失真(首帧量出错误高度/位置,
+  // 表现为列表第一次打开盖住输入框),因此打开后连续多帧按最新按钮位置反复校准自动纠正。
+  var raf = (typeof window !== 'undefined' && (window.requestAnimationFrame || window.webkitRequestAnimationFrame))
+    || function (fn) { setTimeout(fn, 16); };
+  function positionList() {
+    if (!wrap.classList.contains('open')) return;
+    var r = btn.getBoundingClientRect();
+    if (!r.width) return; // 按钮不在视口(弹窗已切走)时不定位
+    list.style.position = 'fixed';
+    list.style.left = r.left + 'px';
+    list.style.minWidth = r.width + 'px';
+    list.style.maxWidth = (window.innerWidth - r.left - 10) + 'px';
+    list.style.width = 'auto';
+    var lh = list.getBoundingClientRect().height || list.offsetHeight || 200;
+    var below = r.bottom + 6 + lh <= window.innerHeight;
+    list.style.top = (below ? r.bottom + 5 : Math.max(6, r.top - lh - 5)) + 'px';
+  }
+
   btn.addEventListener('click', function (e) {
     e.stopPropagation();
     if (btn.disabled) return; // 禁用态(锁定字段)不展开
     var opening = !wrap.classList.contains('open');
+    // 先登记校准帧再执行打开:open 类一旦加上,随后两帧与 200ms 兜底都会按最新按钮位置校准,
+    // 无论 focus 滚动/动画时序如何干扰首帧测量,列表都会自动对齐(修复首次打开盖住输入框)
+    raf(positionList);
+    raf(function () { raf(positionList); });
+    setTimeout(positionList, 200);
     $all('.dd.open, .cal.open').forEach(function (d) {
       d.classList.remove('open');
       if (d !== wrap && typeof d.querySelector === 'function') {
@@ -745,16 +769,7 @@ function makeDropdown(opts, placeholder) {
     ddLastOpenedAt = Date.now();
     highlight(false);
     try { list.focus(); } catch (err) { /* 独立环境 */ }
-    // 视口定位:避免被弹窗滚动区域裁剪
-    var r = btn.getBoundingClientRect();
-    list.style.position = 'fixed';
-    list.style.left = r.left + 'px';
-    list.style.minWidth = r.width + 'px';
-    list.style.maxWidth = (window.innerWidth - r.left - 10) + 'px';
-    list.style.width = 'auto';
-    var lh = list.offsetHeight || 200;
-    var below = r.bottom + 6 + lh <= window.innerHeight;
-    list.style.top = (below ? r.bottom + 5 : Math.max(6, r.top - lh - 5)) + 'px';
+    positionList();
   });
   list.addEventListener('click', function (e) { e.stopPropagation(); });
   list.addEventListener('mousedown', function (e) { e.preventDefault(); });
@@ -1606,6 +1621,9 @@ function buildForm(fields, values, extraPanels) {
     var wrap = h('div', { class: 'form-item' + (f.span === 'full' ? ' full' : '') });
     var fieldId = 'fitem' + (++fieldSeq) + '_' + f.key;
     var labelEl = h('label', { html: esc(f.label) + (f.required ? '<span class="req">*</span>' : ''), 'for': fieldId });
+    // 点击标题文字不再原生转发聚焦/展开下拉(label 默认行为会点中输入框或弹开下拉,易误操作);
+    // for/id 关联保留,读屏仍可朗读字段名
+    labelEl.addEventListener('click', function (e) { e.preventDefault(); });
     wrap.appendChild(labelEl);
 
     var val = values[f.key];
