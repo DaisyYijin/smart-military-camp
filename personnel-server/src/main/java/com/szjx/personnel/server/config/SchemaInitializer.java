@@ -726,6 +726,8 @@ public class SchemaInitializer implements InitializingBean, EnvironmentAware {
                 "remark TEXT DEFAULT ''," +
                 "created_at TEXT DEFAULT (datetime('now','localtime'))" +
                 ")");
+        // 人员详情弹窗按人查轨迹(WHERE personnel_id=? ORDER BY change_date DESC),表只增不减
+        jdbc.execute("CREATE INDEX IF NOT EXISTS idx_transfer_personnel ON transfer_record(personnel_id)");
 
         // 站内信/消息通知(局域网多用户):用户互发+系统通知(审批流联动)
         /* 机制化提醒:新增业务表必须同步登记 BackupService.MODULE_TABLES(备份生成/上传/恢复共用),
@@ -740,6 +742,8 @@ public class SchemaInitializer implements InitializingBean, EnvironmentAware {
                 "read_flag INTEGER DEFAULT 0," +
                 "created_at TEXT DEFAULT (datetime('now','localtime'))" +
                 ")");
+        // 顶栏铃铛30秒轮询:未读数 WHERE receiver_id=? AND read_flag=0,消息表只增不减必须走索引
+        jdbc.execute("CREATE INDEX IF NOT EXISTS idx_message_receiver ON message(receiver_id, read_flag)");
 
         // 审批工作流:休假/在外申请→管理员审批,通过自动登记并双向站内信通知
         Db.createTable(jdbc, "CREATE TABLE IF NOT EXISTS approval_request (" +
@@ -754,6 +758,8 @@ public class SchemaInitializer implements InitializingBean, EnvironmentAware {
                 "decided_at TEXT," +
                 "created_at TEXT DEFAULT (datetime('now','localtime'))" +
                 ")");
+        // 侧栏待审批徽标轮询:WHERE status='pending' 计数,同样只增不减
+        jdbc.execute("CREATE INDEX IF NOT EXISTS idx_approval_status ON approval_request(status)");
 
         // 住房情况
         Db.createTable(jdbc, "CREATE TABLE IF NOT EXISTS housing_info (" +

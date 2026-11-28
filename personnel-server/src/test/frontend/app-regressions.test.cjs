@@ -232,7 +232,8 @@ test('leave management exposes optional leave location for entry and display', (
   const columns = fields.slice(fields.indexOf('columns: ['), fields.indexOf('rowTitle:'));
   assert.ok(columns.indexOf("key: 'leaveLocation'") > columns.indexOf("key: 'reason'"), 'location column follows reason');
   assert.match(fields, /key: 'leaveLocation', label: '休假地点', placeholder: '如：北京市', span: 'full'/);
-  assert.match(fields, /key: 'leaveLocation', label: '休假地点', render: function \(r\) \{ return esc\(r\.leaveLocation \|\| '—'\); \}/);
+  // render 返回值由 renderTable 统一 esc 转义(XSS收口),列内不再自带 esc
+  assert.match(fields, /key: 'leaveLocation', label: '休假地点', render: function \(r\) \{ return r\.leaveLocation \|\| '—'; \}/);
   const form = fields.slice(fields.indexOf('form: ['));
   assert.ok(form.indexOf("{ key: 'leaveLocation'") > form.indexOf("{ key: 'reason'"), 'location follows reason');
   assert.match(form, /\{ key: 'reason', label: '事由' \}/, 'reason uses a standard-width field');

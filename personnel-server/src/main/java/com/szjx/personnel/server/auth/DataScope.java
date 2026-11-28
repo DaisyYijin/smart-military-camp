@@ -3,8 +3,10 @@ package com.szjx.personnel.server.auth;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -81,6 +83,30 @@ public final class DataScope {
         List<Long> departments = jdbc.queryForList("SELECT department_id FROM personnel WHERE id=?", Long.class, id);
         if (departments.size() != 1) throw new ForbiddenException("无权访问该人员");
         requireDepartment(departments.get(0));
+    }
+
+    /** 批量校验(导出前统一核权):一条 IN 查询替代逐人一查;任一人员缺失或范围外即拒绝,语义与逐个 requirePerson 一致。 */
+    public static void requirePersons(JdbcTemplate jdbc, List<Long> ids) {
+        if (!restricted()) return;
+        if (ids == null || ids.isEmpty()) return;
+        for (Long id : ids) {
+            if (id == null || id <= 0) throw new ForbiddenException("无权访问未关联人员的数据");
+        }
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < ids.size(); i++) {
+            if (i > 0) in.append(',');
+            in.append('?');
+        }
+        Map<Long, Long> departments = new HashMap<Long, Long>();
+        for (Map<String, Object> row : jdbc.queryForList("SELECT id, department_id FROM personnel WHERE id IN (" + in + ")", ids.toArray())) {
+            Object dept = row.get("department_id");
+            departments.put(((Number) row.get("id")).longValue(), dept == null ? null : ((Number) dept).longValue());
+        }
+        for (Long id : ids) {
+            Long departmentId = departments.get(id);
+            if (!departments.containsKey(id)) throw new ForbiddenException("无权访问该人员");
+            requireDepartment(departmentId);
+        }
     }
 
     public static void requireRecord(JdbcTemplate jdbc, String table, String ownerColumn, Long id) {

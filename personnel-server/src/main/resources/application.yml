@@ -20,7 +20,8 @@ spring:
     url: jdbc:sqlite:file:data/personnel.db?busy_timeout=30000&journal_mode=WAL&foreign_keys=on
     driver-class-name: org.sqlite.JDBC
     hikari:
-      maximum-pool-size: 2
+      # DbConfig 已池化:每条 SQL 复用长连接(原先逐条新建);4 连接容纳嵌套事务与多请求并发
+      maximum-pool-size: 4
       minimum-idle: 1
       connection-timeout: 10000
 

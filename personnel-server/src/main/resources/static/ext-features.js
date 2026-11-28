@@ -329,8 +329,13 @@
     });
   }
   if (document.body && typeof MutationObserver !== 'undefined') {
-    new MutationObserver(function () { enhanceRecentEvents(); })
-      .observe(document.body, { childList: true, subtree: true });
+    // 50ms 防抖:全文档 childList+subtree 观察原先对每次 DOM 变更同步全页扫描;
+    // 且自己 append 按钮会触发下一轮 mutation,防抖同时收敛自触发循环
+    var enhanceTimer = null;
+    new MutationObserver(function () {
+      if (enhanceTimer) return;
+      enhanceTimer = setTimeout(function () { enhanceTimer = null; enhanceRecentEvents(); }, 50);
+    }).observe(document.body, { childList: true, subtree: true });
   }
   enhanceRecentEvents();
 
@@ -943,7 +948,7 @@
       { key: 'item', label: '考核方案' },
       { key: 'detailInfo', label: '课目明细', render: function (r) { return milDetailText(r); } },
       { key: 'points', label: '总分(百分制)' },
-      { key: 'grade', label: '评定', render: function (r) { return badge(r.grade); } },
+      { key: 'grade', label: '评定', html: true, render: function (r) { return badge(r.grade); } },
       { key: 'testDate', label: '考核日期' }
     ];
 
@@ -1294,7 +1299,7 @@
     cfg.formTop = entityPhotoBlockFactory(opts);
     cfg.afterTable = function (root) { loadEntityPhotos(root, opts); };
     if (!(cfg.columns[0] && cfg.columns[0].key === '__photo')) {
-      cfg.columns.unshift({ key: '__photo', label: '照片', w: 64, render: function (r) {
+      cfg.columns.unshift({ key: '__photo', label: '照片', w: 64, html: true, render: function (r) {
         return r.photo
           ? '<img class="' + opts.cssPrefix + '-thumb" data-entity="' + opts.attr + '" data-id="' + r.id + '" alt="照片"/>'
           : '<span class="photo-empty">无</span>';

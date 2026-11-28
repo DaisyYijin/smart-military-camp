@@ -25,10 +25,14 @@ public class LeaveStatusSyncService {
     private static final Logger log = LoggerFactory.getLogger(LeaveStatusSyncService.class);
 
     private final JdbcTemplate jdbc;
+    /** 事务模板复用(线程安全,默认REQUIRED传播:被 @Transactional 业务调用时并入外层事务,语义与原先一致)。 */
+    private final org.springframework.transaction.support.TransactionTemplate txTemplate;
     private ScheduledExecutorService timer;
 
     public LeaveStatusSyncService(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
+        this.txTemplate = new org.springframework.transaction.support.TransactionTemplate(
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
     }
 
     @PostConstruct
@@ -67,9 +71,7 @@ public class LeaveStatusSyncService {
 
     /** 执行一次同步；启动/定时自调用也由 TransactionTemplate 保证原子性。 */
     public synchronized int[] sync() {
-        org.springframework.transaction.support.TransactionTemplate tx = new org.springframework.transaction.support.TransactionTemplate(
-                new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
-        return tx.execute(ignored -> syncWithinTransaction());
+        return txTemplate.execute(ignored -> syncWithinTransaction());
     }
 
     private int[] syncWithinTransaction() {

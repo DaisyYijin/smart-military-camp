@@ -2,6 +2,7 @@ package com.szjx.personnel.server.config;
 
 import com.szjx.personnel.server.util.Db;
 import com.szjx.personnel.server.util.DbProfile;
+import com.zaxxer.hikari.HikariDataSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
@@ -32,14 +33,38 @@ public class DbConfig {
         if (profile.external()) {
             Db.setDialect(profile.dialect);
             DbProfile.loadExternalDrivers();
-            DriverManagerDataSource ds = new DriverManagerDataSource(profile.url(), profile.user, profile.password);
-            return ds;
+            return pooled(profile.url(), null, profile.user, profile.password, env);
         }
         Db.setDialect("sqlite");
         // 未配置外部库:沿用 application.yml 的 SQLite 连接(保持原相对路径与 WAL 参数)
-        DriverManagerDataSource ds = new DriverManagerDataSource();
-        ds.setUrl(env.getProperty("spring.datasource.url"));
-        ds.setDriverClassName(env.getProperty("spring.datasource.driver-class-name"));
+        return pooled(env.getProperty("spring.datasource.url"),
+                env.getProperty("spring.datasource.driver-class-name"), null, null, env);
+    }
+
+    /**
+     * 连接池化:原先每条 SQL 都经 DriverManagerDataSource 新建物理连接(建连/断连开销大,
+     * SQLite 每连接独立的 page cache 无法跨请求复用),现在统一走 Hikari 池化长连接。
+     * URL 连接参数(WAL/busy_timeout/foreign_keys)逐物理连接生效,池化后语义不变;
+     * 池大小沿用 application.yml 的 hikari 配置(此前是死配置,现真正生效)。
+     * :memory: 库各连接数据不共享,退回直连保持原行为。
+     */
+    private DataSource pooled(String url, String driver, String user, String password, Environment env) {
+        if (url != null && url.contains(":memory:")) {
+            DriverManagerDataSource plain = new DriverManagerDataSource(url);
+            if (driver != null) plain.setDriverClassName(driver);
+            if (user != null) plain.setUsername(user);
+            if (password != null) plain.setPassword(password);
+            return plain;
+        }
+        HikariDataSource ds = new HikariDataSource();
+        ds.setPoolName("personnel-pool");
+        ds.setJdbcUrl(url);
+        if (driver != null) ds.setDriverClassName(driver);
+        if (user != null) ds.setUsername(user);
+        if (password != null) ds.setPassword(password);
+        ds.setMaximumPoolSize(env.getProperty("spring.datasource.hikari.maximum-pool-size", Integer.class, 4));
+        ds.setMinimumIdle(env.getProperty("spring.datasource.hikari.minimum-idle", Integer.class, 1));
+        ds.setConnectionTimeout(env.getProperty("spring.datasource.hikari.connection-timeout", Long.class, 10000L));
         return ds;
     }
 

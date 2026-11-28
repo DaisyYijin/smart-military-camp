@@ -253,7 +253,8 @@ test('topbar renders an avatar with a three-item dropdown instead of text button
   assert.ok(source.includes('closeMenu(); openChangeUsername()'));
   assert.ok(source.includes('closeMenu(); openChangePassword()'));
   assert.ok(!/"btn |'btn'/.test(source.slice(source.indexOf("class: 'topbar-user'"))), 'no leftover text buttons in the user area');
-  assert.ok(app.includes("document.addEventListener('click', closeMenu)"), 'outside click closes the menu');
+  // 壳层监听经 bindShellDomListeners 统一注册(重复渲染壳层先解绑旧监听);点击关菜单的行为不变
+  assert.ok(app.includes("document.addEventListener('click', bindings.closeMenu)"), 'outside click closes the menu');
   assert.ok(/addEventListener\('keydown'[\s\S]{0,120}Escape/.test(app), 'Escape closes the menu');
 });
 

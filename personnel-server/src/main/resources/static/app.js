@@ -1355,6 +1355,8 @@ function attachColumnResize(table, viewKey) {
     if (w) { th.style.width = w + 'px'; }
   });
   ths.forEach(function (th) {
+    if (th.__resizeBound) return; // 表头复用时跳过(如补休视图每次渲染都调本函数,不防重复会逐次叠加监听)
+    th.__resizeBound = true;
     th.addEventListener('mousemove', function (e) {
       var rect = th.getBoundingClientRect();
       th.style.cursor = (rect.right - e.clientX < 6) ? 'col-resize' : '';
@@ -2474,7 +2476,22 @@ function crudView(cfg) {
       if (state.rows.length >= state.total || list.length === 0) {
         allLoaded = true;
       }
-      renderTable();
+      // 追加式渲染:新页行直接插到 tbody 末尾(勾选列/操作列均为事件委托,无需重绑),
+      // 不再整体重建全部已渲染行——大表滚动加载的平方级 DOM 重建是主要卡顿源
+      var tb = $('.grid tbody', root);
+      // tbody 里仍是空态行/骨架行时不可直接追加,退回整体渲染
+      var stale = tb && (tb.querySelector('.empty-row') || tb.querySelector('.sk-bar'));
+      if (tb && list.length && !stale) {
+        var tmp = document.createElement('tbody');
+        tmp.innerHTML = list.map(rowHtml).join('');
+        while (tmp.firstChild) {
+          tb.appendChild(tmp.firstChild);
+        }
+        selectionChanged();
+        syncHeaderCheck();
+      } else {
+        renderTable();
+      }
       updateIndicator();
     }).catch(function (e) {
       if (generation !== state.requestGeneration) return;
@@ -2610,6 +2627,30 @@ function crudView(cfg) {
     }
   }
 
+  /** 单行 HTML(renderTable 与 loadMore 追加共用;追加时不再整体重建已渲染行) */
+  function rowHtml(row) {
+    var tds = cfg.columns.map(function (c) {
+      var raw = row[c.key] === null || row[c.key] === undefined ? '' : row[c.key];
+      var inner;
+      if (c.render) {
+        // XSS 收口:render 返回值默认按纯文本转义;刻意输出 HTML 标记(badge/日期色点/姓名卡等)的列须显式 html:true
+        inner = c.html ? c.render(row) : esc(c.render(row));
+      } else if (cfg.clickKey && c.key === cfg.clickKey) {
+        inner = '<span class="view-detail" data-view-id="' + row.id + '" title="点击查看详情"><b>' + esc(raw) + '</b></span>';
+      } else {
+        inner = esc(raw);
+      }
+      return '<td title="' + esc(raw) + '">' + inner + '</td>';
+    }).join('');
+    return '<tr data-vrow="1"><td class="cb-cell"><input type="checkbox" class="cb-row" data-id="' + row.id + '"'
+      + (state.selected[row.id] ? ' checked' : '') + '></td>' + tds +
+      '<td class="actions" style="width:140px;white-space:nowrap">' +
+      rowActions(row).map(function (action) {
+        return '<button class="btn-link' + (action.danger ? ' danger' : '') + '" data-act="' + esc(action.key) + '" data-id="' + esc(row.id) + '">' + esc(action.label) + '</button>';
+      }).join('') +
+      '</td></tr>';
+  }
+
   function renderTable() {
     if (summaryMode) return;
     var tb = $('.grid tbody', root);
@@ -2626,27 +2667,7 @@ function crudView(cfg) {
       syncHeaderCheck();
       return;
     }
-    tb.innerHTML = state.rows.map(function (row) {
-      var tds = cfg.columns.map(function (c) {
-        var raw = row[c.key] === null || row[c.key] === undefined ? '' : row[c.key];
-        var inner;
-        if (c.render) {
-          inner = c.render(row);
-        } else if (cfg.clickKey && c.key === cfg.clickKey) {
-          inner = '<span class="view-detail" data-view-id="' + row.id + '" title="点击查看详情"><b>' + esc(raw) + '</b></span>';
-        } else {
-          inner = esc(raw);
-        }
-        return '<td title="' + esc(raw) + '">' + inner + '</td>';
-      }).join('');
-      return '<tr data-vrow="1"><td class="cb-cell"><input type="checkbox" class="cb-row" data-id="' + row.id + '"'
-        + (state.selected[row.id] ? ' checked' : '') + '></td>' + tds +
-        '<td class="actions" style="width:140px;white-space:nowrap">' +
-        rowActions(row).map(function (action) {
-          return '<button class="btn-link' + (action.danger ? ' danger' : '') + '" data-act="' + esc(action.key) + '" data-id="' + esc(row.id) + '">' + esc(action.label) + '</button>';
-        }).join('') +
-        '</td></tr>';
-    }).join('');
+    tb.innerHTML = state.rows.map(rowHtml).join('');
     syncHeaderCheck();
   }
 
@@ -3415,8 +3436,13 @@ function crudView(cfg) {
     root.appendChild(layout);
     container.appendChild(root);
 
-    // 无限滚动:观察 sentinel 进入视口时加载更多
+    // 无限滚动:观察 sentinel 进入视口时加载更多;模块切走后 sentinel 已移除,
+    // 回调内自清理 disconnect,释放对整个视图闭包(已加载行数据/DOM引用)的持有,防止内存泄漏
     var io = new IntersectionObserver(function (entries) {
+      if (!document.body.contains(sentinel)) {
+        io.disconnect();
+        return;
+      }
       if (entries[0].isIntersecting) {
         loadMore();
       }
@@ -3715,7 +3741,8 @@ function subRecordsPanel(kind, personnelId, opt) {
       return c.required ? '<span class="cell-empty-hint">*</span>' : '<span style="color:#c6cfda">—</span>';
     }
     if (c.render) {
-      return c.render(r);
+      // XSS 收口:与 renderTable 同规则,默认转义,html:true 的列保留标记
+      return c.html ? c.render(r) : esc(c.render(r));
     }
     return esc(v2);
   }
@@ -4039,7 +4066,7 @@ var FITNESS_SUB = {
 var REWARD_SUB = {
   name: '奖惩记录', kind: 'reward-punish',
   columns: [
-    { key: 'kind', label: '类型', type: 'select', options: ['奖励', '处分'], required: true, w: 85, render: function (r) { return badge(r.kind); } },
+    { key: 'kind', label: '类型', type: 'select', options: ['奖励', '处分'], required: true, w: 85, html: true, render: function (r) { return badge(r.kind); } },
     { key: 'occur_date', label: '日期', type: 'date', required: true, w: 105 },
     { key: 'reason', label: '事由', required: true },
     { key: 'content', label: '内容', type: 'select', required: true, options: function () { return dictLabels('reward_content'); } },
@@ -5497,7 +5524,7 @@ var personnelCfg = {
   ],
   columns: [
     {
-      label: '姓名', render: function (r) {
+      label: '姓名', html: true, render: function (r) {
         if (r.photo) {
           return '<div class="cell-person view-detail" data-view-id="' + r.id + '" title="点击查看详情"><img class="avatar" data-pid="' + r.id + '" alt=""/><b>' + esc(r.name) + '</b></div>';
         }
@@ -5506,8 +5533,8 @@ var personnelCfg = {
     },
     { key: 'gender', label: '性别' },
     { key: 'idCard', label: '身份证号' },
-    { key: 'militaryIdNo', label: '军人证件号', render: function (r) { return esc(String(r.militaryIdNo || '').trim() || '未填写'); } },
-    { key: 'departmentPath', label: '编制单位', render: function (r) {
+    { key: 'militaryIdNo', label: '军人证件号', render: function (r) { return String(r.militaryIdNo || '').trim() || '未填写'; } },
+    { key: 'departmentPath', label: '编制单位', html: true, render: function (r) {
         var path = String(r.departmentPath || r.departmentName || '未分配').replace(/\s*\/\s*/g, '');
         var html = '<span class="personnel-department-path" title="' + esc(path) + '">' + esc(path) + '</span>';
         // 编制之外另有实际在岗单位时,追加灰色小标签(与编制相同或未设置则不显示)
@@ -5523,7 +5550,7 @@ var personnelCfg = {
     { key: 'category', label: '人员类别', render: function (r) { return r.category || '—'; } },
     { key: 'rank', label: '军衔/职级' },
     { key: 'post', label: '职务' },
-    { key: 'status', label: '状态', render: function (r) { return badge(r.status); } },
+    { key: 'status', label: '状态', html: true, render: function (r) { return badge(r.status); } },
     { key: 'phone', label: '手机号' },
     { key: 'entryDate', label: '入伍日期' },
     { key: 'equivEntryDate', label: '相当入伍年月', type: 'date', hint: '大学生士兵兵龄折算认定时间;早于入伍日期即折算加兵龄,军龄与军衔套改按此计算' },
@@ -5808,7 +5835,7 @@ var equipmentCfg = {
     { key: 'identCode', label: '识别码' },
     { key: 'category', label: '类别' },
     { key: 'model', label: '型号' },
-    { key: 'status', label: '状态', render: function (r) { return badge(r.status); } },
+    { key: 'status', label: '状态', html: true, render: function (r) { return badge(r.status); } },
     { key: 'keeperName', label: '保管人', render: function (r) { return r.keeperName || '—'; } },
     { key: 'location', label: '存放位置' },
     { key: 'equipDate', label: '装备时间' }
@@ -5845,7 +5872,7 @@ function equipmentVariantCfg(key, title, category, icon) {
     { key: 'code', label: '编号' },
     { key: 'category', label: '类别' },
     { key: 'model', label: '型号' },
-    { key: 'status', label: '状态', render: function (r) { return badge(r.status); } },
+    { key: 'status', label: '状态', html: true, render: function (r) { return badge(r.status); } },
     { key: 'keeperName', label: '保管人', render: function (r) { return r.keeperName || '—'; } },
     { key: 'location', label: '存放位置' },
     { key: 'equipDate', label: '装备时间' }
@@ -5930,7 +5957,7 @@ var materialCfg = {
     { key: 'spec', label: '规格' },
     { key: 'unit', label: '单位' },
     {
-      label: '数量', render: function (r) {
+      label: '数量', html: true, render: function (r) {
         var low = r.minQuantity != null && r.quantity != null && r.quantity <= r.minQuantity;
         return low ? '<span class="warn-num">' + esc(r.quantity) + ' ⚠</span>' : esc(r.quantity);
       }
@@ -5995,7 +6022,7 @@ var vehicleCfg = {
     { key: 'brand', label: '品牌', render: function (r) { return r.brand || '—'; } },
     { key: 'model', label: '型号', render: function (r) { return r.model || '—'; } },
     { key: 'type', label: '车型' },
-    { key: 'status', label: '状态', render: function (r) { return badge(r.status); } },
+    { key: 'status', label: '状态', html: true, render: function (r) { return badge(r.status); } },
     { key: 'driverName', label: '驾驶员', render: function (r) { return r.driverName || '—'; } },
     { key: 'inspectionExpiry', label: '年检到期', render: function (r) { return r.inspectionExpiry || '—'; } },
     { key: 'equipDate', label: '装备时间', render: function (r) { return r.equipDate || '—'; } }
@@ -6326,16 +6353,16 @@ var leaveCfg = {
   columns: [
     { key: 'departmentPath', label: '单位' },
     { key: 'personnelName', label: '姓名' },
-    { key: 'idCard', label: '身份证号', render: function (r) {
+    { key: 'idCard', label: '身份证号', html: true, render: function (r) {
         return r.idCard ? '<span class="view-detail" data-view-id="' + r.id + '" title="点击查看休假档案"><b>' + esc(r.idCard) + '</b></span>' : '—';
       } },
     { key: 'year', label: '年度', render: function (r) { return r.year || '—'; } },
-    { key: 'leaveType', label: '休假类型', render: function (r) { return badge(r.leaveType); } },
-    { key: 'startDate', label: '开始日期', render: function (r) { return holiDateCell(r.startDate); } },
-    { key: 'endDate', label: '结束日期', render: function (r) { return holiDateCell(r.endDate); } },
+    { key: 'leaveType', label: '休假类型', html: true, render: function (r) { return badge(r.leaveType); } },
+    { key: 'startDate', label: '开始日期', html: true, render: function (r) { return holiDateCell(r.startDate); } },
+    { key: 'endDate', label: '结束日期', html: true, render: function (r) { return holiDateCell(r.endDate); } },
     { key: 'days', label: '基本天数' },
     { key: 'travelDays', label: '路途', render: function (r) { return Number(r.travelDays) > 0 ? Number(r.travelDays) + '天' : '—'; } },
-    { key: 'holidayDays', label: '节假日', render: function (r) {
+    { key: 'holidayDays', label: '节假日', html: true, render: function (r) {
         var d = Number(r.holidayDays);
         if (r.holidayName) {
           if (!(d > 0)) { d = holidayDaysInRange(r.startDate, r.endDate, r.holidayName); }
@@ -6344,7 +6371,7 @@ var leaveCfg = {
         return d > 0 ? d + '天' : '—';
       } },
     { key: 'reason', label: '事由' },
-    { key: 'leaveLocation', label: '休假地点', render: function (r) { return esc(r.leaveLocation || '—'); } }
+    { key: 'leaveLocation', label: '休假地点', render: function (r) { return r.leaveLocation || '—'; } }
   ],
   rowTitle: function (r) { return r.personnelName; },
   delTip: function (r) { return '确定删除「' + r.personnelName + '」的这条休假记录吗?'; },
@@ -6395,7 +6422,7 @@ var absenceCfg = {
     { key: 'idCard', label: '身份证号', render: function (r) { return r.idCard || '—'; } },
     { key: 'reason', label: '事由', render: function (r) { return badge(r.reason); } },
     { key: 'leaveDate', label: '离开日期' },
-    { key: 'expectedReturnDate', label: '预计返回', render: function (r) {
+    { key: 'expectedReturnDate', label: '预计返回', html: true, render: function (r) {
         if (!r.expectedReturnDate) { return '<span class="badge gray">未定</span>'; }
         if (r.actualReturnDate) { return esc(r.expectedReturnDate); }
         var now = new Date();
@@ -6407,7 +6434,7 @@ var absenceCfg = {
         }
         return esc(r.expectedReturnDate);
       } },
-    { key: 'actualReturnDate', label: '实际返回', render: function (r) {
+    { key: 'actualReturnDate', label: '实际返回', html: true, render: function (r) {
         return r.actualReturnDate || '<span class="badge orange">未返回</span>';
       } },
     { key: 'remark', label: '备注' }
@@ -6496,7 +6523,7 @@ var phoneCfg = {
     { key: 'model', label: '型号' },
     { key: 'phoneNumber', label: '手机号', render: function (r) { return r.phoneNumber || '—'; } },
     { key: 'imei1', label: 'IMEI1', render: function (r) { return r.imei1 || '—'; } },
-    { key: 'status', label: '状态', render: function (r) { return badge(r.status); } },
+    { key: 'status', label: '状态', html: true, render: function (r) { return badge(r.status); } },
     { key: 'purchaseDate', label: '购置日期', render: function (r) { return r.purchaseDate || '—'; } }
   ],
   rowTitle: function (r) { return r.personnelName + ' · ' + (r.brand || '') + ' ' + (r.model || ''); },
@@ -6554,13 +6581,13 @@ var fitnessCfg = {
   ],
   columns: [
     { key: 'personnelName', label: '姓名' },
-    { key: 'idCard', label: '身份证号', render: function (r) {
+    { key: 'idCard', label: '身份证号', html: true, render: function (r) {
         return r.idCard ? '<span class="view-detail" data-view-id="' + r.id + '" title="点击查看体能档案"><b>' + esc(r.idCard) + '</b></span>' : '—';
       } },
     { key: 'item', label: '考核项目' },
     { key: 'score', label: '成绩' },
     { key: 'points', label: '分数', render: function (r) { return r.points != null && r.points !== '' ? r.points : '—'; } },
-    { key: 'grade', label: '评定', render: function (r) { return badge(r.grade); } },
+    { key: 'grade', label: '评定', html: true, render: function (r) { return badge(r.grade); } },
     { key: 'testDate', label: '考核日期' }
   ],
   rowTitle: function (r) { return r.personnelName + ' · ' + r.item; },
@@ -6709,7 +6736,7 @@ var militaryCfg = {
     { key: 'item', label: '考核项目' },
     { key: 'score', label: '成绩', render: function (r) { return r.score || '—'; } },
     { key: 'points', label: '分数' },
-    { key: 'grade', label: '评定', render: function (r) { return badge(r.grade); } },
+    { key: 'grade', label: '评定', html: true, render: function (r) { return badge(r.grade); } },
     { key: 'testDate', label: '考核日期' }
   ],
   rowTitle: function (r) { return r.personnelName + ' · ' + (r.item || ''); },
@@ -7098,6 +7125,7 @@ function dictView() {
   var typeQuery = '';
   var itemQuery = '';
   var dictScrollHandler = null; // 字典无限滚动的滚动监听(重建列表时替换)
+  var dictSearchTimer = null; // 字典搜索防抖定时器
   var itemRenderLimit = 100; // 非分组模式分片渲染条数(大列表兜底)
 
   function dictMatch(item, query) {
@@ -7188,23 +7216,21 @@ function dictView() {
         groups[pl].forEach(function (c) { ordered.push(c); });
       });
     }
-    function globalChildCount(d) {
-      var n = 0;
-      Ctx.dictTypes.forEach(function (g2) {
-        (g2.items || []).forEach(function (x) {
-          if (String(x.parentId) === String(d.id)) n++;
-        });
+    /* 下级数量/主流类型一次性预计算(原先每行都遍历全部字典,100行批=100×3056次迭代) */
+    var childCountMap = {}, childTypesMap = {};
+    Ctx.dictTypes.forEach(function (g2) {
+      (g2.items || []).forEach(function (x) {
+        if (!x.parentId) return;
+        var k = String(x.parentId);
+        childCountMap[k] = (childCountMap[k] || 0) + 1;
+        var types = childTypesMap[k] || (childTypesMap[k] = {});
+        types[g2.type] = (types[g2.type] || 0) + 1;
       });
-      return n;
-    }
+    });
+    function globalChildCount(d) { return childCountMap[String(d.id)] || 0; }
     /** 下级所在的字典类型(取数量最多的) */
     function childMainType(d) {
-      var counts = {};
-      Ctx.dictTypes.forEach(function (g2) {
-        (g2.items || []).forEach(function (x) {
-          if (String(x.parentId) === String(d.id)) counts[g2.type] = (counts[g2.type] || 0) + 1;
-        });
-      });
+      var counts = childTypesMap[String(d.id)] || {};
       var best = null, bestN = -1;
       Object.keys(counts).forEach(function (t) { if (counts[t] > bestN) { bestN = counts[t]; best = t; } });
       return best;
@@ -7221,43 +7247,42 @@ function dictView() {
     });
     /* 大列表优化(无限滚动):完整平铺,首批渲染 100 条;滚动接近底部自动追加下一批,
      * 3056 条区县也不再一次性建 DOM。搜索/切类型时重置为 100 条。 */
-    var rowsForRender = ordered.slice(0, itemRenderLimit).map(function (d) { return { d: d }; });
+    function rowHtml(d) {
+      var isChild = !!d.parentId;
+      var childCount = globalChildCount(d);
+      var groupKey = String(d.parentId || 0);
+      var rowFlash = (pendingHighlightPid && String(d.parentId) === String(pendingHighlightPid)) ? ' class="row-flash"' : '';
+      var label;
+      if (d._parentLabel) {
+        label = '<span class="dict-child">↳ ' + esc(d._parentLabel) + ' · ' + esc(d.dictLabel) + '</span>';
+      } else if (isChild) {
+        label = '<span class="dict-child">└ ' + esc(d.dictLabel) + '</span>';
+      } else {
+        var ct = childMainType(d);
+        label = esc(d.dictLabel) + (childCount
+          ? ' <span class="badge blue dict-child-link" data-ctype="' + esc(ct || '') + '" data-pid="' + d.id + '" title="点击查看下级">' + childCount + '个下级 ›</span>'
+          : '');
+      }
+      var dragCell = !itemQuery && groupCounts[groupKey] > 1
+        ? '<td class="dict-sort-cell" title="按住拖动排序"><span class="dict-drag-handle" aria-hidden="true">⠿</span></td>'
+        : '<td class="dict-drag-col"></td>';
+      return '<tr' + rowFlash + ' data-id="' + d.id + '" data-parent="' + groupKey + '">' + dragCell +
+        '<td>' + label + '</td><td>' + esc(d.sort) + '</td>' +
+        '<td>' + (d.enabled === false ? '<span class="badge gray">停用</span>' : '<span class="badge green">启用</span>') + '</td>' +
+        '<td>' + esc(d.remark) + '</td>' +
+        '<td class="actions" style="width:140px;white-space:nowrap">' +
+        (isChild ? '' : '<button class="btn-link" data-sub="' + d.id + '">添加下级</button>') +
+        '<button class="btn-link" data-edit="' + d.id + '">编辑</button>' +
+        '<button class="btn-link danger" data-del="' + d.id + '">删除</button></td></tr>';
+    }
+    var rowsForRender = ordered.slice(0, itemRenderLimit);
     var moreLeft = Math.max(0, ordered.length - itemRenderLimit);
-    var moreHtml = moreLeft
-      ? '<tr class="dict-more-row"><td colspan="6" style="text-align:center;padding:10px;color:var(--c-muted,#8a97a8)">加载中…</td></tr>'
-      : '';
+    var MORE_ROW_HTML = '<tr class="dict-more-row"><td colspan="6" style="text-align:center;padding:10px;color:var(--c-muted,#8a97a8)">加载中…</td></tr>';
     var table = h('table', { class: 'grid' });
     table.innerHTML = '<thead><tr><th class="dict-drag-col" style="width:32px"></th><th>选项内容</th><th>排序</th><th>状态</th><th>备注</th><th class="action-col" style="width:150px">操作</th></tr></thead><tbody>' +
-      (rowsForRender.length ? rowsForRender.map(function (entry) {
-        var d = entry.d;
-        var isChild = !!d.parentId;
-        var childCount = globalChildCount(d);
-        var groupKey = String(d.parentId || 0);
-        var rowFlash = (pendingHighlightPid && String(d.parentId) === String(pendingHighlightPid)) ? ' class="row-flash"' : '';
-        var label;
-        if (d._parentLabel) {
-          label = '<span class="dict-child">↳ ' + esc(d._parentLabel) + ' · ' + esc(d.dictLabel) + '</span>';
-        } else if (isChild) {
-          label = '<span class="dict-child">└ ' + esc(d.dictLabel) + '</span>';
-        } else {
-          var ct = childMainType(d);
-          label = esc(d.dictLabel) + (childCount
-            ? ' <span class="badge blue dict-child-link" data-ctype="' + esc(ct || '') + '" data-pid="' + d.id + '" title="点击查看下级">' + childCount + '个下级 ›</span>'
-            : '');
-        }
-        var dragCell = !itemQuery && groupCounts[groupKey] > 1
-          ? '<td class="dict-sort-cell" title="按住拖动排序"><span class="dict-drag-handle" aria-hidden="true">⠿</span></td>'
-          : '<td class="dict-drag-col"></td>';
-        return '<tr' + rowFlash + ' data-id="' + d.id + '" data-parent="' + groupKey + '">' + dragCell +
-          '<td>' + label + '</td><td>' + esc(d.sort) + '</td>' +
-          '<td>' + (d.enabled === false ? '<span class="badge gray">停用</span>' : '<span class="badge green">启用</span>') + '</td>' +
-          '<td>' + esc(d.remark) + '</td>' +
-          '<td class="actions" style="width:140px;white-space:nowrap">' +
-          (isChild ? '' : '<button class="btn-link" data-sub="' + d.id + '">添加下级</button>') +
-          '<button class="btn-link" data-edit="' + d.id + '">编辑</button>' +
-          '<button class="btn-link danger" data-del="' + d.id + '">删除</button></td></tr>';
-      }).join('') + moreHtml : '<tr><td colspan="6" class="empty-row">' + (itemQuery ? '没有匹配的字典选项' : '该类型暂无选项') + '</td></tr>') + '</tbody>';
-    // 无限滚动:接近表格底部时自动追加下一批(100 条/批)
+      (rowsForRender.length ? rowsForRender.map(rowHtml).join('') + (moreLeft ? MORE_ROW_HTML : '')
+        : '<tr><td colspan="6" class="empty-row">' + (itemQuery ? '没有匹配的字典选项' : '该类型暂无选项') + '</td></tr>') + '</tbody>';
+    // 无限滚动:接近表格底部时自动追加下一批(100 条/批);只追加新行,不重建已渲染行(避免平方级 DOM 重建)
     if (dictScrollHandler) { window.removeEventListener('scroll', dictScrollHandler, true); dictScrollHandler = null; }
     if (moreLeft > 0) {
       dictScrollHandler = function () {
@@ -7267,9 +7292,31 @@ function dictView() {
           return;
         }
         var rect = table.getBoundingClientRect();
-        if (rect.bottom < window.innerHeight + 200) {
-          itemRenderLimit += 100;
-          renderItems();
+        if (rect.bottom >= window.innerHeight + 200) return;
+        var start = itemRenderLimit;
+        itemRenderLimit += 100;
+        var batch = ordered.slice(start, itemRenderLimit);
+        if (!batch.length) return;
+        var left = Math.max(0, ordered.length - itemRenderLimit);
+        var tbody = table.tBodies[0];
+        var moreRow = tbody ? tbody.querySelector('tr.dict-more-row') : null;
+        var tmp = document.createElement('tbody');
+        tmp.innerHTML = batch.map(rowHtml).join('');
+        var added = [];
+        while (tmp.firstChild) {
+          var rowEl = tmp.firstChild;
+          if (moreRow && moreRow.parentNode) moreRow.parentNode.insertBefore(rowEl, moreRow);
+          else if (tbody) tbody.appendChild(rowEl);
+          added.push(rowEl);
+        }
+        // 新追加的行单独绑定拖拽(点击按钮走 table 上的事件委托,无需重绑)
+        added.forEach(bindDictDrag);
+        if (!left) {
+          if (moreRow && moreRow.parentNode) moreRow.parentNode.removeChild(moreRow);
+          if (dictScrollHandler) {
+            window.removeEventListener('scroll', dictScrollHandler, true);
+            dictScrollHandler = null;
+          }
         }
       };
       window.addEventListener('scroll', dictScrollHandler, true);
@@ -7305,7 +7352,8 @@ function dictView() {
         refreshDicts().then(renderAll);
       }).then(function () { dictOrderSaving = false; });
     }
-    $all('tbody tr[data-id]', table).forEach(function (tr) {
+    /** 单行拖拽排序绑定(追加批次复用;点击按钮走 table 委托)。 */
+    function bindDictDrag(tr) {
       var groupKey = tr.getAttribute('data-parent');
       if (itemQuery || (groupCounts[groupKey] || 0) < 2) return;
       tr.setAttribute('draggable', 'true');
@@ -7349,7 +7397,8 @@ function dictView() {
         endDictDrag(true);
       });
       tr.addEventListener('dragend', function () { endDictDrag(false); });
-    });
+    }
+    $all('tbody tr[data-id]', table).forEach(bindDictDrag);
     table.addEventListener('click', function (e) {
       // 点击"N个下级"徽标 → 跳到下级所在类型并高亮
       var link = e.target.closest('.dict-child-link');
@@ -7397,10 +7446,15 @@ function dictView() {
             var pos = e.target.selectionStart;
             itemQuery = e.target.value;
             itemRenderLimit = 100;
-            renderItems();
-            var search = $('.dict-item-search', root);
-            search.focus();
-            if (pos != null) search.setSelectionRange(pos, pos);
+            // 200ms 防抖:连续输入不再逐键全量重建(3056条区县时每键重建+焦点恢复明显卡顿);停顿后统一渲染并恢复焦点/光标
+            if (dictSearchTimer) clearTimeout(dictSearchTimer);
+            dictSearchTimer = setTimeout(function () {
+              dictSearchTimer = null;
+              renderItems();
+              var search = $('.dict-item-search', root);
+              search.focus();
+              if (pos != null) search.setSelectionRange(pos, pos);
+            }, 200);
           } }),
         h('button', { class: 'btn btn-primary', text: '新增字典选项', onclick: function () { openForm(null); } })),
       h('div', { class: 'table-wrap' }, table)));
@@ -10120,20 +10174,20 @@ var itemLoanCfg = {
   ],
   columns: [
     { key: 'itemName', label: '物品名称' },
-    { key: 'quickReturn', label: '快捷归还', action: true, render: function (row) {
+    { key: 'quickReturn', label: '快捷归还', action: true, html: true, render: function (row) {
       if (row.status === 'returned') return '<span class="badge green">已归还</span>';
       return '<button class="btn btn-primary btn-sm" data-act="return" data-id="' + esc(row.id) + '" aria-label="快捷归还">快捷归还</button>';
     } },
     { key: 'specification', label: '规格型号' },
-    { key: 'borrowerUnit', label: '借用人单位', render: function (row) { return esc(String(row.borrowerUnit || '').split(' / ').join('')); } },
+    { key: 'borrowerUnit', label: '借用人单位', render: function (row) { return String(row.borrowerUnit || '').split(' / ').join(''); } },
     { key: 'borrowerName', label: '借用人' }, { key: 'borrowerIdCard', label: '借用人身份证号' },
     { key: 'borrowerPhone', label: '借用人联系方式' },
-    { key: 'registrationDepartment', label: '登记单位', render: function (row) { return esc(String(row.registrationDepartment || '').split(' / ').join('')); } },
+    { key: 'registrationDepartment', label: '登记单位', render: function (row) { return String(row.registrationDepartment || '').split(' / ').join(''); } },
     { key: 'handlerName', label: '经手人' },
     { key: 'handlerIdCard', label: '经手人身份证号' },
     { key: 'quantity', label: '数量' }, { key: 'unit', label: '物品单位' },
     { key: 'borrowDate', label: '借出日期' },
-    { key: 'status', label: '状态', render: function (row) {
+    { key: 'status', label: '状态', html: true, render: function (row) {
       return '<span class="badge ' + (row.status === 'returned' ? 'green' : 'blue') + '">' + esc(itemLoanStatus(row.status)) + '</span>';
     } }
   ],
@@ -10786,10 +10840,10 @@ var leavePlanCfg = {
   ],
   columns: [
     { key: 'department_path', label: '单位' },
-    { key: 'personnel_name', label: '姓名', render: function (r) { return '<b>' + esc(r.personnel_name || '') + '</b>'; } },
+    { key: 'personnel_name', label: '姓名', html: true, render: function (r) { return '<b>' + esc(r.personnel_name || '') + '</b>'; } },
     { key: 'id_card', label: '身份证号' },
     { key: 'year', label: '年度', render: function (r) { return r.year || '—'; } },
-    { key: 'leave_type', label: '休假类型', render: function (r) { return badge(r.leave_type); } },
+    { key: 'leave_type', label: '休假类型', html: true, render: function (r) { return badge(r.leave_type); } },
     { key: 'start_date', label: '计划开始' },
     { key: 'end_date', label: '计划结束' },
     { key: 'days', label: '天数', render: function (r) { return r.days || '—'; } },
@@ -11825,6 +11879,23 @@ var NAV_VIEWS = MODULES.concat([equipmentGunCfg, equipmentLargeCfg, equipmentSma
 var GROUP_OF = {};
 NAV_GROUPS.forEach(function (g) { g.children.forEach(function (c) { GROUP_OF[c.key] = g.key; }); });
 
+/** 壳层的 document/window 级监听注册表:重新登录重渲染壳层前先解绑旧监听,
+ *  避免反复登录/过期循环下 click/keydown/resize/hashchange 线性累积(旧监听还引用旧 DOM 子树)。 */
+var shellDomBindings = null;
+function bindShellDomListeners(bindings) {
+  if (shellDomBindings) {
+    document.removeEventListener('click', shellDomBindings.closeMenu);
+    document.removeEventListener('keydown', shellDomBindings.onEsc);
+    window.removeEventListener('resize', shellDomBindings.onResize);
+    window.removeEventListener('hashchange', shellDomBindings.onHash);
+  }
+  document.addEventListener('click', bindings.closeMenu);
+  document.addEventListener('keydown', bindings.onEsc);
+  window.addEventListener('resize', bindings.onResize);
+  window.addEventListener('hashchange', bindings.onHash);
+  shellDomBindings = bindings;
+}
+
 function renderShell() {
   if (!TOKEN || !USER) {
     return; // 已被踢回登录页(令牌失效/退出),不再渲染主界面
@@ -11994,8 +12065,10 @@ function renderShell() {
     var trigger = topbar.querySelector('.topbar-avatar');
     if (trigger) trigger.setAttribute('aria-expanded', 'false');
   }
-  document.addEventListener('click', closeMenu);
-  document.addEventListener('keydown', function (event) { if (event.key === 'Escape') closeMenu(); });
+  // document/window 级监听统一走 bindShellDomListeners 注册(重复渲染壳层时先解绑旧的一组)
+  var shellEscHandler = function (event) { if (event.key === 'Escape') closeMenu(); };
+  var shellResizeHandler = null; // 窄窗口自动收起/展开菜单,下方定义后传入
+  var shellHashHandler = null;   // 前进/后退切换模块,下方定义后传入
 
   var toggleIcon = h('span', { class: 'ic' });
   var toggleTxt = h('span', { class: 'txt', text: '收起菜单' });
@@ -12030,7 +12103,7 @@ function renderShell() {
   var SIDEBAR_W = 208, SIDEBAR_MINI = 64;
 
   // 窗口太窄自动收起菜单(与手动收起同一动画),变宽自动展开;900/960滞回避免临界抖动
-  window.addEventListener('resize', function () {
+  shellResizeHandler = function () {
     if (!currentShell() || !document.body.contains(sideEl)) return;
     var w = window.innerWidth;
     var collapsed = sideEl.classList.contains('collapsed');
@@ -12039,7 +12112,7 @@ function renderShell() {
       if (collapsed) { setCollapsed(false); }
       manualExpand = false;   // 回到宽屏,恢复自动接管
     }
-  });
+  };
 
   function setCollapsed(collapsed) {
     if (!currentShell()) return;
@@ -12060,10 +12133,11 @@ function renderShell() {
   app.appendChild(h('div', { class: 'layout' }, sideEl, mainEl));
 
   // 浏览器前进/后退键切换模块
-  window.addEventListener('hashchange', function () {
+  shellHashHandler = function () {
     var v = (location.hash || '').replace('#', '').split('?')[0];
     if ((!canAccessView(v) || menuItems[v] || v === 'backup') && (v !== currentView || v === 'personnel')) navigate(v);
-  });
+  };
+  bindShellDomListeners({ closeMenu: closeMenu, onEsc: shellEscHandler, onResize: shellResizeHandler, onHash: shellHashHandler });
 
   // 恢复上次所在页面:优先 URL 锚点,其次 localStorage
   var initialView = (location.hash || '').replace('#', '').split('?')[0];

@@ -57,7 +57,34 @@ public class AuthInterceptor implements HandlerInterceptor {
         DataScope.clear();
     }
 
-    private boolean matches(String value, String expression) { return Pattern.matches(expression, value); }
+    /**
+     * 受限账号路由白名单,启动时一次性预编译(原先每请求每条规则现场 Pattern.compile,约20次/请求)。
+     * 顺序即校验顺序,增删规则保持与原表达式逐字一致。
+     */
+    private static final Pattern[] RESTRICTED_ROUTES = {
+            Pattern.compile("GET /api/auth/me|POST /api/auth/(logout|change-password|change-username)"),
+            Pattern.compile("(GET|POST) /api/accounts|PUT /api/accounts/[0-9]+|GET /api/accounts/scope-preview"),
+            Pattern.compile("(GET|PUT) /api/preferences/(dashWidgets|dashStatCards)"),
+            Pattern.compile("GET /api/setting/(public|fitness_grade_rule|bmi_standard|dashWidgets|dashStatCards|siteName|siteTitle|siteSubtitle|siteLogo|siteFavicon|themeColor|pageSize)"),
+            // Dictionary data is shared, but no template/export/import operation is shared with children.
+            Pattern.compile("GET /api/dict/(?!export$|template$|import-excel$)[A-Za-z0-9_-]+"),
+            Pattern.compile("GET /api/fitness-matrix(/items)?|GET /api/fitness-std/(matrix|weight)/template|GET /api/military/schemes"),
+            Pattern.compile("GET /api/stats/(summary|dashboard)|GET /api/dashboard/events"),
+            Pattern.compile("(GET|POST) /api/departments|(PUT|DELETE) /api/departments/[0-9]+"),
+            Pattern.compile("(GET|POST) /api/organization|(PUT|DELETE) /api/organization/[0-9]+|GET|POST|PUT|DELETE /api/organization/[0-9]+/(members(/|[0-9]+/?)?|columns|roster/excel)"),
+            Pattern.compile("(GET|POST|PUT|DELETE) /api/message(/[a-z0-9/-]+)?"),
+            Pattern.compile("(GET|POST) /api/approval|PUT|DELETE /api/approval/[0-9]+(/[a-z]+)?"),
+            Pattern.compile("(GET|POST) /api/personnel|(GET|PUT|DELETE) /api/personnel/[0-9]+"),
+            Pattern.compile("GET /api/personnel/([0-9]+/(age|photo)|by-idcard|options|rollcall/excel|roster/(fields|excel))"),
+            Pattern.compile("(GET|POST) /api/item-loans|(PUT|DELETE) /api/item-loans/[0-9]+|POST /api/item-loans/[0-9]+/return"),
+            Pattern.compile("(GET|POST) /api/(equipment|material|vehicle|phone|leave|leave-plan|fitness|military)"),
+            Pattern.compile("(PUT|DELETE) /api/(equipment|material|vehicle|phone|leave|leave-plan|fitness|military)/[0-9]+"),
+            Pattern.compile("GET /api/(equipment|material|vehicle)/[0-9]+/photo|GET /api/personnel/[0-9]+/transfers|GET /api/phone/by-person|GET /api/fitness/(stats|summary)|GET /api/leave/(check-travel|find-person|summary|holidays)"),
+            Pattern.compile("(GET|POST) /api/double-excellence|(GET|PUT|DELETE) /api/double-excellence/[0-9]+|GET /api/double-excellence/(stats|template|export)|POST /api/double-excellence/import-excel"),
+            Pattern.compile("(GET|POST) /api/annual-appraisal|(GET|PUT|DELETE) /api/annual-appraisal/[0-9]+|GET /api/annual-appraisal/(stats|template|export)|POST /api/annual-appraisal/import-excel"),
+            Pattern.compile("(GET|POST) /api/sub/(position-history|reward-punish|children|family|driver|card|pvehicle|housing|fitness)|(PUT|DELETE) /api/sub/(position-history|reward-punish|children|family|driver|card|pvehicle|housing|fitness)/[0-9]+"),
+            Pattern.compile("GET /api/(personnel|equipment|equipment-gun|material|vehicle|leave|leave-plan|phone|fitness|military)/(export|template)|POST /api/(personnel|equipment|equipment-gun|material|vehicle|leave|leave-plan|phone|fitness|military)/import-excel"),
+    };
 
     /**
      * Positive route/method allowlist: new APIs require an explicit data-scope review.
@@ -75,29 +102,9 @@ public class AuthInterceptor implements HandlerInterceptor {
         String method = request.getMethod().toUpperCase(java.util.Locale.ROOT);
         if ("HEAD".equals(method)) method = "GET";
         String route = method + " " + path;
-        if (matches(route, "GET /api/auth/me|POST /api/auth/(logout|change-password|change-username)")) return true;
-        if (matches(route, "(GET|POST) /api/accounts|PUT /api/accounts/[0-9]+|GET /api/accounts/scope-preview")) return true;
-        if (matches(route, "(GET|PUT) /api/preferences/(dashWidgets|dashStatCards)")) return true;
-        if (matches(route, "GET /api/setting/(public|fitness_grade_rule|bmi_standard|dashWidgets|dashStatCards|siteName|siteTitle|siteSubtitle|siteLogo|siteFavicon|themeColor|pageSize)")) return true;
-        // Dictionary data is shared, but no template/export/import operation is shared with children.
-        if (matches(route, "GET /api/dict/(?!export$|template$|import-excel$)[A-Za-z0-9_-]+")) return true;
-        if (matches(route, "GET /api/fitness-matrix(/items)?|GET /api/fitness-std/(matrix|weight)/template|GET /api/military/schemes")) return true;
-        if (matches(route, "GET /api/stats/(summary|dashboard)|GET /api/dashboard/events")) return true;
-        if (matches(route, "(GET|POST) /api/departments|(PUT|DELETE) /api/departments/[0-9]+")) return true;
-        if (matches(route, "(GET|POST) /api/organization|(PUT|DELETE) /api/organization/[0-9]+|GET|POST|PUT|DELETE /api/organization/[0-9]+/(members(/|[0-9]+/?)?|columns|roster/excel)")) return true;
-        if (matches(route, "(GET|POST|PUT|DELETE) /api/message(/[a-z0-9/-]+)?")) return true;
-        if (matches(route, "(GET|POST) /api/approval|PUT|DELETE /api/approval/[0-9]+(/[a-z]+)?")) return true;
-        if (matches(route, "(GET|POST) /api/personnel|(GET|PUT|DELETE) /api/personnel/[0-9]+")) return true;
-        if (matches(route, "GET /api/personnel/([0-9]+/(age|photo)|by-idcard|options|rollcall/excel|roster/(fields|excel))")) return true;
-        if (matches(route, "(GET|POST) /api/item-loans|(PUT|DELETE) /api/item-loans/[0-9]+|POST /api/item-loans/[0-9]+/return")) return true;
-        if (matches(route, "(GET|POST) /api/(equipment|material|vehicle|phone|leave|leave-plan|fitness|military)")) return true;
-        if (matches(route, "(PUT|DELETE) /api/(equipment|material|vehicle|phone|leave|leave-plan|fitness|military)/[0-9]+")) return true;
-        if (matches(route, "GET /api/(equipment|material|vehicle)/[0-9]+/photo|GET /api/personnel/[0-9]+/transfers|GET /api/phone/by-person|GET /api/fitness/(stats|summary)|GET /api/leave/(check-travel|find-person|summary|holidays)")) return true;
-        if (matches(route, "(GET|POST) /api/double-excellence|(GET|PUT|DELETE) /api/double-excellence/[0-9]+|GET /api/double-excellence/(stats|template|export)|POST /api/double-excellence/import-excel")) return true;
-        if (matches(route, "(GET|POST) /api/annual-appraisal|(GET|PUT|DELETE) /api/annual-appraisal/[0-9]+|GET /api/annual-appraisal/(stats|template|export)|POST /api/annual-appraisal/import-excel")) return true;
-        String kinds = "(position-history|reward-punish|children|family|driver|card|pvehicle|housing|fitness)";
-        if (matches(route, "(GET|POST) /api/sub/" + kinds + "|(PUT|DELETE) /api/sub/" + kinds + "/[0-9]+")) return true;
-        String modules = "(personnel|equipment|equipment-gun|material|vehicle|leave|leave-plan|phone|fitness|military)";
-        return matches(route, "GET /api/" + modules + "/(export|template)|POST /api/" + modules + "/import-excel");
+        for (Pattern rule : RESTRICTED_ROUTES) {
+            if (rule.matcher(route).matches()) return true;
+        }
+        return false;
     }
 }

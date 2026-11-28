@@ -121,9 +121,12 @@ public class AdminUserDao {
 
     public void replaceDepartments(Long id, java.util.Set<Long> departmentIds) {
         jdbc.update("DELETE FROM account_department WHERE user_id=?", id);
+        if (departmentIds.isEmpty()) return;
+        java.util.List<Object[]> rows = new java.util.ArrayList<Object[]>(departmentIds.size());
         for (Long departmentId : departmentIds) {
-            jdbc.update("INSERT INTO account_department(user_id,department_id) VALUES(?,?)", id, departmentId);
+            rows.add(new Object[]{id, departmentId});
         }
+        jdbc.batchUpdate("INSERT INTO account_department(user_id,department_id) VALUES(?,?)", rows);
     }
 
     /** Acquire SQLite's writer reservation before any authorization read in a mutation. */

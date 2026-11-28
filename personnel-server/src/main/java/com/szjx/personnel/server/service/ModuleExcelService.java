@@ -505,6 +505,8 @@ public class ModuleExcelService {
             List<Integer> rows = new ArrayList<Integer>();
             for (int r = 1; r <= sheet.getLastRowNum(); r++) if (!Integrity.blank(sheet.getRow(r), fmt)) rows.add(r);
             if ("dict".equals(moduleKey)) rows.sort((a, b) -> Integer.compare(cell(sheet.getRow(a), headers, "父级路径", fmt).split("/", -1).length, cell(sheet.getRow(b), headers, "父级路径", fmt).split("/", -1).length));
+            // 体能评分服务整批复用(无状态,原先每行新建一个实例)
+            FitnessScoringService scoring = "fitness".equals(moduleKey) ? new FitnessScoringService(jdbc) : null;
             for (int r : rows) {
                 try {
                     boolean changed = Integrity.transaction(jdbc, () -> {
@@ -568,14 +570,9 @@ public class ModuleExcelService {
                         if ("fitness".equals(moduleKey)) {
                             com.szjx.personnel.server.model.FitnessRecord record = new com.szjx.personnel.server.model.FitnessRecord();
                             record.setPersonnelId(((Number)merged.get("personnel_id")).longValue()); record.setItem(str(merged.get("item"))); record.setScore(str(merged.get("score"))); record.setTestDate(str(merged.get("test_date")));
-                            new FitnessScoringService(jdbc).score(record); vals.put("points", record.getPoints()); vals.put("grade", record.getGrade());
+                            scoring.score(record); vals.put("points", record.getPoints()); vals.put("grade", record.getGrade());
                         }
                         Integrity.save(jdbc, def.table, vals, id);
-                        if ("leave".equals(moduleKey)) {
-                            // Excel按行追加，允许重复区间；普通API的重叠校验不变。
-                            if (leaveStatusSyncService == null) throw new IllegalStateException("休假状态服务未配置");
-                            leaveStatusSyncService.sync();
-                        }
                         if ("phone".equals(moduleKey)) Integrity.syncPhone(jdbc, ((Number)merged.get("personnel_id")).longValue());
                         return id != null;
                     });
@@ -583,6 +580,16 @@ public class ModuleExcelService {
                 } catch (Exception e) { failed++; errors.add("第" + (r + 1) + "行:" + Integrity.message(e)); }
             }
         } catch (Exception e) { result.put("error", "文件解析失败:" + Integrity.message(e)); }
+        // 休假状态联动在导入结束后补正一次即可(幂等):原先每行触发3条personnel全表UPDATE+每行新建事务管理器,
+        // 大文件导入时线性放大耗时并反复拿写锁
+        if ("leave".equals(moduleKey) && (added > 0 || updated > 0)) {
+            try {
+                if (leaveStatusSyncService == null) throw new IllegalStateException("休假状态服务未配置");
+                leaveStatusSyncService.sync();
+            } catch (Exception e) {
+                errors.add("休假状态联动失败(定时任务稍后会自动补正):" + Integrity.message(e));
+            }
+        }
         result.put("added", added); result.put("updated", updated); result.put("failed", failed); result.put("errors", errors);
         return result;
     }
@@ -667,9 +674,15 @@ public class ModuleExcelService {
 
     /** Shared import primitives; writes and derived state are committed per row. */
     static final class Integrity {
+        /** 事务模板按 DataSource 复用(线程安全):原先每行每调用都新建 manager+template。 */
+        private static final java.util.concurrent.ConcurrentHashMap<javax.sql.DataSource, org.springframework.transaction.support.TransactionTemplate> TEMPLATES =
+                new java.util.concurrent.ConcurrentHashMap<javax.sql.DataSource, org.springframework.transaction.support.TransactionTemplate>();
         static <T> T transaction(JdbcTemplate jdbc, java.util.function.Supplier<T> work) {
-            org.springframework.transaction.support.TransactionTemplate tx = new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
-            tx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            org.springframework.transaction.support.TransactionTemplate tx = TEMPLATES.computeIfAbsent(jdbc.getDataSource(), ds -> {
+                org.springframework.transaction.support.TransactionTemplate t = new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(ds));
+                t.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+                return t;
+            });
             return tx.execute(status -> work.get());
         }
         static String text(Object value) { return value == null ? "" : String.valueOf(value).trim(); }

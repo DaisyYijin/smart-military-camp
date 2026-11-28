@@ -131,80 +131,99 @@ public class PersonnelFullExcel {
     public byte[] export(List<Long> ids) throws Exception {
         if (ids == null || ids.isEmpty()) throw new IllegalArgumentException("请先勾选要导出的数据");
         // 主表、全部子表及照片文件名读取前统一校验，混合 ID 不允许部分导出。
-        for (Long id : ids) DataScope.requirePerson(jdbc, id);
+        DataScope.requirePersons(jdbc, ids);
         Workbook wb = new XSSFWorkbook();
-        CellStyle head = headStyle(wb);
+        try {
+            CellStyle head = headStyle(wb);
 
-        // Sheet 1: 人员主表
-        Sheet main = wb.createSheet("人员信息");
-        writeHeader(main, MAIN_HEADERS, head);
-        StringBuilder ph = new StringBuilder();
-        for (int i = 0; i < ids.size(); i++) {
-            ph.append(i > 0 ? ",?" : "?");
-        }
-        List<Map<String, Object>> people = jdbc.queryForList(
-                "SELECT p.*, d.name AS department_name, ad.name AS actual_department_name FROM personnel p " +
-                "LEFT JOIN department d ON p.department_id=d.id " +
-                "LEFT JOIN department ad ON p.actual_department_id=ad.id WHERE p.id IN (" + ph + ") ORDER BY p.id",
-                ids.toArray());
-        Map<Long, String> idCardMap = new HashMap<Long, String>();
-        Map<Long, String> nameMap = new HashMap<Long, String>();
-        DepartmentHierarchy hierarchy = DepartmentHierarchy.load(jdbc);
-        int r = 1;
-        for (Map<String, Object> p : people) {
-            Object departmentId = p.get("department_id");
-            p.put("department_path", hierarchy.path(departmentId == null ? null : ((Number) departmentId).longValue()));
-            Row row = main.createRow(r++);
-            for (int c = 0; c < MAIN_KEYS.length; c++) {
-                Object v = p.get(MAIN_KEYS[c]);
-                if ("__source_id".equals(MAIN_KEYS[c])) {
-                    v = "export-" + p.get("id");
-                }
-                row.createCell(c).setCellValue(v == null ? "" : String.valueOf(v));
+            // Sheet 1: 人员主表
+            Sheet main = wb.createSheet("人员信息");
+            writeHeader(main, MAIN_HEADERS, head);
+            StringBuilder ph = new StringBuilder();
+            for (int i = 0; i < ids.size(); i++) {
+                ph.append(i > 0 ? ",?" : "?");
             }
-            Long pidKey = ((Number) p.get("id")).longValue();
-            idCardMap.put(pidKey,
-                    String.valueOf(p.get("id_card") == null ? "" : p.get("id_card")));
-            nameMap.put(pidKey,
-                    String.valueOf(p.get("name") == null ? "" : p.get("name")));
-        }
-        // 列宽
-        for (int i = 0; i < MAIN_HEADERS.length; i++) {
-            main.setColumnWidth(i, 14 * 256);
-        }
-
-        // Sheet 2-8: 子表
-        for (String[] def : SHEETS) {
-            String sheetName = def[0];
-            String table = def[1];
-            String[] headers = def[2].split(",");
-            String[] keys = def[3].split(",");
-
-            Sheet sheet = wb.createSheet(sheetName);
-            writeHeader(sheet, headers, head);
-            int row = 1;
-            for (Map.Entry<Long, String> e : idCardMap.entrySet()) {
-                if (e.getValue() == null || e.getValue().isEmpty()) {
-                    continue;
+            List<Map<String, Object>> people = jdbc.queryForList(
+                    "SELECT p.*, d.name AS department_name, ad.name AS actual_department_name FROM personnel p " +
+                    "LEFT JOIN department d ON p.department_id=d.id " +
+                    "LEFT JOIN department ad ON p.actual_department_id=ad.id WHERE p.id IN (" + ph + ") ORDER BY p.id",
+                    ids.toArray());
+            Map<Long, String> idCardMap = new HashMap<Long, String>();
+            Map<Long, String> nameMap = new HashMap<Long, String>();
+            DepartmentHierarchy hierarchy = DepartmentHierarchy.load(jdbc);
+            int r = 1;
+            for (Map<String, Object> p : people) {
+                Object departmentId = p.get("department_id");
+                p.put("department_path", hierarchy.path(departmentId == null ? null : ((Number) departmentId).longValue()));
+                Row row = main.createRow(r++);
+                for (int c = 0; c < MAIN_KEYS.length; c++) {
+                    Object v = p.get(MAIN_KEYS[c]);
+                    if ("__source_id".equals(MAIN_KEYS[c])) {
+                        v = "export-" + p.get("id");
+                    }
+                    row.createCell(c).setCellValue(v == null ? "" : String.valueOf(v));
                 }
-                List<Map<String, Object>> subs = jdbc.queryForList(
-                        "SELECT * FROM " + table + " WHERE personnel_id=? ORDER BY id", e.getKey());
-                for (Map<String, Object> sub : subs) {
-                    Row sr = sheet.createRow(row++);
-                    sr.createCell(0).setCellValue(e.getValue()); // 身份证号
-                    sr.createCell(1).setCellValue(nameMap.get(e.getKey()) == null ? "" : nameMap.get(e.getKey())); // 姓名
-                    for (int c = 2; c < keys.length; c++) {
-                        Object v = sub.get(keys[c]);
-                        sr.createCell(c).setCellValue(v == null ? "" : String.valueOf(v));
+                Long pidKey = ((Number) p.get("id")).longValue();
+                idCardMap.put(pidKey,
+                        String.valueOf(p.get("id_card") == null ? "" : p.get("id_card")));
+                nameMap.put(pidKey,
+                        String.valueOf(p.get("name") == null ? "" : p.get("name")));
+            }
+            // 列宽
+            for (int i = 0; i < MAIN_HEADERS.length; i++) {
+                main.setColumnWidth(i, 14 * 256);
+            }
+
+            // Sheet 2-8: 子表(每表一条 IN 查询按人分组;原先逐人×8表逐条查询,导出500人=4000条查询)
+            for (String[] def : SHEETS) {
+                String sheetName = def[0];
+                String table = def[1];
+                String[] headers = def[2].split(",");
+                String[] keys = def[3].split(",");
+
+                Sheet sheet = wb.createSheet(sheetName);
+                writeHeader(sheet, headers, head);
+                Map<Long, List<Map<String, Object>>> byPerson = new HashMap<Long, List<Map<String, Object>>>();
+                for (Map<String, Object> sub : jdbc.queryForList(
+                        "SELECT * FROM " + table + " WHERE personnel_id IN (" + ph + ") ORDER BY personnel_id, id", ids.toArray())) {
+                    Long pid = ((Number) sub.get("personnel_id")).longValue();
+                    List<Map<String, Object>> list = byPerson.get(pid);
+                    if (list == null) {
+                        list = new ArrayList<Map<String, Object>>();
+                        byPerson.put(pid, list);
+                    }
+                    list.add(sub);
+                }
+                int row = 1;
+                for (Map<String, Object> p : people) {
+                    Long pid = ((Number) p.get("id")).longValue();
+                    String card = idCardMap.get(pid);
+                    if (card == null || card.isEmpty()) {
+                        continue;
+                    }
+                    List<Map<String, Object>> subs = byPerson.get(pid);
+                    if (subs == null) {
+                        continue;
+                    }
+                    for (Map<String, Object> sub : subs) {
+                        Row sr = sheet.createRow(row++);
+                        sr.createCell(0).setCellValue(card); // 身份证号
+                        sr.createCell(1).setCellValue(nameMap.get(pid) == null ? "" : nameMap.get(pid)); // 姓名
+                        for (int c = 2; c < keys.length; c++) {
+                            Object v = sub.get(keys[c]);
+                            sr.createCell(c).setCellValue(v == null ? "" : String.valueOf(v));
+                        }
                     }
                 }
+                for (int i = 0; i < headers.length; i++) {
+                    sheet.setColumnWidth(i, 14 * 256);
+                }
             }
-            for (int i = 0; i < headers.length; i++) {
-                sheet.setColumnWidth(i, 14 * 256);
-            }
-        }
 
-        return bytes(wb);
+            return bytes(wb);
+        } finally {
+            wb.close(); // 异常路径也释放(原先仅正常导出时在 bytes() 内关闭)
+        }
     }
 
     /* ================= 模板 ================= */

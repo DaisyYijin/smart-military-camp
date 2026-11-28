@@ -50,6 +50,10 @@ public class ReportService {
 
     private final FitnessScoringService fitnessScoring;
 
+    /** 上报包接收期间按表缓存合法列集(PRAGMA 原先逐行执行,1000行包=1000次PRAGMA);每次接收开始时清空保证新鲜。 */
+    private final java.util.Map<String, java.util.Set<String>> receiveColumns =
+            new java.util.HashMap<String, java.util.Set<String>>();
+
     public ReportService(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
         // 保留原构造签名,包括继承此服务的 Controller 和直接构造的隔离测试。
@@ -233,8 +237,11 @@ public class ReportService {
 
     private Map<String, Object> persistentRow(String table, Map<String, Object> incoming, String... excluded) {
         safeTable(table);
-        Set<String> allowed = new HashSet<String>();
-        for (Map<String, Object> col : jdbc.queryForList("PRAGMA table_info(" + table + ")")) { allowed.add(text(col.get("name"))); }
+        Set<String> allowed = receiveColumns.computeIfAbsent(table, t -> {
+            Set<String> cols = new HashSet<String>();
+            for (Map<String, Object> col : jdbc.queryForList("PRAGMA table_info(" + t + ")")) { cols.add(text(col.get("name"))); }
+            return cols;
+        });
         Set<String> ignore = new HashSet<String>(Arrays.asList(excluded));
         // JSON 上报不携带照片二进制,源端路径不能替换本地照片或成为本地文件引用。
         ignore.add("photo");
@@ -307,6 +314,7 @@ public class ReportService {
     @SuppressWarnings("unchecked")
     public Map<String, Object> receivePackage(Map<String, Object> pkg, Long deptId, boolean createNew, Long parentId, String progressId) {
         List<String> warnings = new ArrayList<String>();
+        receiveColumns.clear(); // 每包开始重建列缓存,兼容接收期间建表/迁移后的schema变化
         Map<String, Map<String, Object>> local = localPeople();
         Map<String, Long> ids = new HashMap<String, Long>();
         for (Map.Entry<String, Map<String, Object>> e : local.entrySet()) { ids.put(e.getKey(), ((Number) e.getValue().get("id")).longValue()); }

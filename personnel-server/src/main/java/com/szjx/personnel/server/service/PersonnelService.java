@@ -535,6 +535,13 @@ public class PersonnelService {
         int added = 0;
         int updated = 0;
         int failed = 0;
+        // 单位名称→ID 映射整批构建一次(原先每行 findAll 全表扫描);导入期间新建的单位即时登记进缓存
+        Map<String, Long> deptCache = new HashMap<String, Long>();
+        for (Department d : departmentDao.findAll()) {
+            if (!deptCache.containsKey(d.getName())) {
+                deptCache.put(d.getName(), d.getId());
+            }
+        }
         for (Personnel row : rows) {
             try {
                 if (!StringUtils.hasText(row.getName())) {
@@ -546,7 +553,7 @@ public class PersonnelService {
                 Personnel existing = personnelDao.findByIdCard(row.getIdCard());
                 // 解析单位名称 → 单位ID(找不到则自动创建顶级单位)
                 if (StringUtils.hasText(row.getDepartmentName())) {
-                    row.setDepartmentId(resolveDepartmentId(row.getDepartmentName()));
+                    row.setDepartmentId(resolveDepartmentId(row.getDepartmentName(), deptCache));
                 } else {
                     row.setDepartmentId(0L);
                 }
@@ -674,20 +681,21 @@ public class PersonnelService {
         }
     }
 
-    /** 按单位名称查找或自动创建(仅用于导入) */
-    private Long resolveDepartmentId(String departmentName) {
+    /** 按单位名称查找或自动创建(仅用于导入);cache 供整批导入复用,新建单位即时登记,重名沿用首个匹配。 */
+    private Long resolveDepartmentId(String departmentName, Map<String, Long> cache) {
         String name = departmentName.trim();
-        for (Department d : departmentDao.findAll()) {
-            if (name.equals(d.getName())) {
-                return d.getId();
-            }
+        Long cached = cache.get(name);
+        if (cached != null) {
+            return cached;
         }
         DataScope.requireAdmin();
         Department d = new Department();
         d.setName(name);
         d.setParentId(0L);
         d.setSort(0);
-        return departmentDao.insert(d);
+        Long id = departmentDao.insert(d);
+        cache.put(name, id);
+        return id;
     }
 
     /** 保存 base64 照片,返回文件名;无照片返回 null */    private String savePhotoIfAny(String photoBase64) {
