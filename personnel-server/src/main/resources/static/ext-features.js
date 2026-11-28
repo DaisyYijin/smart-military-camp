@@ -953,13 +953,14 @@
     ];
 
     militaryCfg.form = [
-      { key: 'idCard', label: '身份证号', required: true, placeholder: '输入后自动带出姓名' },
+      { key: 'idCard', label: '身份证号', required: true, placeholder: '输入后自动带出姓名', help: '填写受考人员18位身份证号,自动校验并带出姓名;须为本系统在册人员。' },
       { key: 'personnelName', label: '姓名', readonly: true, placeholder: '按身份证号自动获取' },
       { key: 'personnelId', type: 'hidden', required: true },
       { key: 'schemeName', label: '考核方案', type: 'select', required: true,
         options: function () { return MIL_SCHEMES.map(function (s) { return s.name; }); },
-        hint: '方案与各课目占比在「考核方案设置」中维护' },
-      { key: 'testDate', label: '考核日期', type: 'date', required: true },
+        hint: '方案与各课目占比在「考核方案设置」中维护',
+        help: '选择本次考核适用的方案;下方课目成绩按方案内各课目占比加权合成总分。' },
+      { key: 'testDate', label: '考核日期', type: 'date', required: true, help: '本次军事考核的日期;年度视图与统计按此归口。' },
       { key: 'remark', label: '备注', type: 'textarea', span: 'full' }
     ];
 

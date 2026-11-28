@@ -18,7 +18,7 @@ function definition(name) {
   assert.ok(match, `production function ${name} must exist`);
   return match[0];
 }
-const names = ['h', 'esc', 'hideFieldBubble', 'showFieldBubble', 'buildForm', 'forceLogin',
+const names = ['h', 'esc', 'hideFieldBubble', 'showFieldBubble', 'buildForm', 'helpTip', 'showFieldHelp', 'hideFieldHelp', 'attachFieldHelp', 'fieldHelpText', 'forceLogin',
   'openChangePassword', 'openChangeUsername'];
 const functions = names.map(definition).join('\n');
 const flush = () => new Promise((done) => setImmediate(done));

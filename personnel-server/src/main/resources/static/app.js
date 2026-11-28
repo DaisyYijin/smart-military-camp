@@ -1462,6 +1462,106 @@ function openMessageCompose() {
   }).catch(function (e) { toast(e.message || '获取账号列表失败', 'err'); });
 }
 
+/* ============ 表单字段帮助:标题右侧 ? 图标,悬停/聚焦弹出填写说明气泡 ============
+ * 气泡为全局单例(DOM 内查找复用,状态挂在元素上),固定定位;尺寸按视口收缩(max-width),
+ * 位置优先图标下方、放不下翻到上方、贴边自动左移,始终完整落在窗口内。 */
+function helpTip() {
+  var existing = document.body ? document.querySelector('.form-help-tip') : null;
+  if (existing) return existing;
+  var tip = h('div', { class: 'form-help-tip', role: 'tooltip', 'aria-hidden': 'true' });
+  document.body.appendChild(tip);
+  return tip;
+}
+function showFieldHelp(icon, text) {
+  if (!document.body.contains(icon)) { hideFieldHelp(); return; }
+  var tip = helpTip();
+  tip.__helpIcon = icon; // 滚动/窗口变化重新定位时的锚点
+  tip.textContent = text;
+  tip.style.display = 'block';
+  tip.style.visibility = 'hidden'; // 先量尺寸再定位,避免先闪现在错误位置
+  var vw = window.innerWidth, vh = window.innerHeight;
+  tip.style.maxWidth = Math.min(420, vw - 24) + 'px'; // 窗口窄时气泡跟着变窄并折行
+  var tw = tip.offsetWidth, th = tip.offsetHeight;
+  var r = icon.getBoundingClientRect();
+  var left = r.left + r.width / 2 - tw / 2;
+  if (left < 8) left = 8;
+  if (left + tw > vw - 8) left = vw - tw - 8;
+  var top = r.bottom + 8; // 首选图标下方
+  if (top + th > vh - 8) top = r.top - th - 8; // 下方放不下翻到上方
+  if (top < 8) top = 8; // 极端矮窗兜底贴顶
+  tip.style.left = left + 'px';
+  tip.style.top = top + 'px';
+  tip.style.visibility = 'visible';
+  tip.setAttribute('aria-hidden', 'false');
+}
+function hideFieldHelp() {
+  var tip = document.body ? document.querySelector('.form-help-tip') : null;
+  if (tip && tip.style.display !== 'none') {
+    tip.style.display = 'none';
+    tip.setAttribute('aria-hidden', 'true');
+  }
+}
+function repositionFieldHelp() {
+  var tip = document.body ? document.querySelector('.form-help-tip') : null;
+  if (tip && tip.style.display === 'block' && tip.__helpIcon) {
+    showFieldHelp(tip.__helpIcon, tip.textContent); // 始终重新锚定到图标
+  }
+}
+// 气泡跟随:表单在弹窗/页面内滚动或窗口尺寸变化时重新定位
+document.addEventListener('scroll', repositionFieldHelp, true);
+window.addEventListener('resize', repositionFieldHelp);
+
+/** 标题右侧 ? 图标:悬停/键盘聚焦显示气泡;触屏点按由 focus 触发,点别处失焦收起 */
+function attachFieldHelp(labelEl, text) {
+  var icon = h('span', { class: 'form-help', text: '?', tabindex: '0', role: 'button', 'aria-label': '填写说明' });
+  icon.addEventListener('mouseenter', function () { showFieldHelp(icon, text); });
+  icon.addEventListener('mouseleave', hideFieldHelp);
+  icon.addEventListener('focus', function () { showFieldHelp(icon, text); });
+  icon.addEventListener('blur', hideFieldHelp);
+  labelEl.appendChild(icon);
+}
+
+/** 帮助文案:显式 help > hint > 按字段类型与已解析选项生成说明 */
+function fieldHelpText(f, resolvedOpts) {
+  if (f.help) return f.help;
+  if (f.hint) return f.hint;
+  if (f.readonly) return '自动带出/自动计算的值,无需手填。';
+  var parts = [];
+  if (f.type === 'select' || f.type === 'personnel' || f.type === 'dept') {
+    if (f.type === 'personnel') {
+      parts.push('从下拉选择人员,可点旁侧「选择」按钮按姓名/身份证/单位搜索。');
+    } else if (f.type === 'dept') {
+      parts.push('从单位树下拉选择' + (f.required ? '' : ';留空表示不指定') + '。');
+    } else if (resolvedOpts && resolvedOpts.length && resolvedOpts.length <= 8) {
+      var labels = [];
+      for (var i = 0; i < resolvedOpts.length; i++) {
+        labels.push(resolvedOpts[i].l !== undefined ? resolvedOpts[i].l : String(resolvedOpts[i]));
+      }
+      parts.push('下拉选择:' + labels.join('、') + '。');
+    } else {
+      parts.push('从下拉选择。');
+    }
+  } else if (f.type === 'date') {
+    parts.push('点日历图标选择,或按 yyyy-MM-dd 手输。');
+  } else if (f.type === 'region') {
+    parts.push('按省→市→区县三级选择行政区划。');
+  } else if (f.type === 'textarea') {
+    parts.push('可填写较长的文字说明。');
+  } else if (f.type === 'number') {
+    var range = (f.min !== undefined || f.max !== undefined)
+      ? '(范围 ' + (f.min === undefined ? '-∞' : f.min) + ' ~ ' + (f.max === undefined ? '+∞' : f.max) + ')' : '';
+    parts.push('填写数字' + range + '。');
+  } else if (f.datalist) {
+    parts.push('可从常用值中选择,也可直接输入。');
+  } else if (f.placeholder) {
+    // 指导性占位(如"输入后自动带出姓名")直接展示;示例性占位加"示例"前缀
+    parts.push(/自动|输入后|^请选择/.test(f.placeholder) ? f.placeholder + '。' : '示例:' + f.placeholder + '。');
+  }
+  if (!parts.length) parts.push('按字段含义直接填写。'); // 普通文本字段兜底,保证每个字段都有说明
+  if (f.required) parts.unshift('必填。');
+  return parts.join('');
+}
+
 function buildForm(fields, values, extraPanels) {
   values = values || {};
   extraPanels = extraPanels || {};
@@ -1505,14 +1605,17 @@ function buildForm(fields, values, extraPanels) {
     }
     var wrap = h('div', { class: 'form-item' + (f.span === 'full' ? ' full' : '') });
     var fieldId = 'fitem' + (++fieldSeq) + '_' + f.key;
-    wrap.appendChild(h('label', { html: esc(f.label) + (f.required ? '<span class="req">*</span>' : ''), 'for': fieldId }));
+    var labelEl = h('label', { html: esc(f.label) + (f.required ? '<span class="req">*</span>' : ''), 'for': fieldId });
+    wrap.appendChild(labelEl);
 
     var val = values[f.key];
     var el;
+    var resolvedOpts = null; // 已解析的 select 选项(帮助气泡复用,避免重复求值)
     if (f.type === 'select' || f.type === 'personnel' || f.type === 'dept') {
       var ddOpts;
       if (f.type === 'select') {
         ddOpts = (typeof f.options === 'function' ? f.options() : f.options) || [];
+        resolvedOpts = ddOpts;
       } else if (f.type === 'personnel') {
         ddOpts = Ctx.personnelOptions.map(function (p) {
           return { v: String(p.id), l: p.name + ((p.departmentPath || p.departmentName) ? ' (' + (p.departmentPath || p.departmentName) + ')' : '') };
@@ -1580,9 +1683,9 @@ function buildForm(fields, values, extraPanels) {
     if (labelTarget && labelTarget.setAttribute) labelTarget.setAttribute('id', fieldId);
     inputs[f.key] = el;
     wrap.appendChild(el);
-    if (f.hint) {
-      wrap.appendChild(h('div', { style: 'font-size:12px;color:var(--c-muted,#8a97a8);margin-top:4px;line-height:1.4', text: f.hint }));
-    }
+    // 帮助气泡:显式 help > hint > 按类型生成;原 inline hint 改为问号悬停显示
+    var helpText = fieldHelpText(f, resolvedOpts);
+    if (helpText) attachFieldHelp(labelEl, helpText);
     panel.appendChild(wrap);
 
     // 人员下拉旁加"选择"按钮:弹窗按姓名/身份证/单位搜索选人
@@ -5591,52 +5694,50 @@ var personnelCfg = {
   },
   form: [
     { section: '基本信息' },
-    { key: 'name', label: '姓名', required: true },
+    { key: 'name', label: '姓名', required: true, help: '填写人员姓名;花名册、检索与统计均按此显示。' },
     { key: 'idCard', label: '身份证号', required: true, hint: '输入后自动校验并带出性别/出生日期/年龄' },
-    { key: 'militaryIdNo', label: '军人证件号', required: true },
-    { key: 'gender', label: '性别', type: 'select', required: true, options: ['男', '女'] },
-    { key: 'birthday', label: '出生日期', type: 'date', required: true },
+    { key: 'militaryIdNo', label: '军人证件号', required: true, help: '军人证件/文职人员证等证件号码,重要身份标识,导入匹配与查重都会用到。' },
+    { key: 'gender', label: '性别', type: 'select', required: true, options: ['男', '女'], help: '填写18位身份证号后自动带出,可手动修改。' },
+    { key: 'birthday', label: '出生日期', type: 'date', required: true, help: '填写身份证号后自动带出;年龄按此日期实时计算。' },
     { key: 'age', label: '年龄', required: true, readonly: true, placeholder: '自动计算' },
-    { key: 'phone', label: '手机号', readonly: true, placeholder: '在「手机管理」中添加设备后自动带出' },
-    { key: 'departmentId', label: '编制单位', type: 'dept', required: true },
+    { key: 'phone', label: '手机号', readonly: true, placeholder: '在「手机管理」中添加设备后自动带出', help: '只读字段:由「手机管理」中本人在用设备的号码自动带出,此处不能手工修改。' },
+    { key: 'departmentId', label: '编制单位', type: 'dept', required: true, help: '从单位树选择编制关系所在单位;单位人数统计、编制对照与数据权限范围均按此口径。' },
     { key: 'actualDepartmentId', label: '实际单位', type: 'dept', hint: '留空表示在编在岗；与编制单位并列对照' },
-    { key: 'locationPoint', label: '所在点位', type: 'select', required: true, options: function () { return dictLabels('personnel_location'); } },
-    { key: 'status', label: '状态', type: 'select', required: true, options: statusOptions },
+    { key: 'locationPoint', label: '所在点位', type: 'select', required: true, options: function () { return dictLabels('personnel_location'); }, help: '选择人员日常所在点位(点位字典可在「数据字典」维护);地图点位下钻统计按此。' },
+    { key: 'status', label: '状态', type: 'select', required: true, options: statusOptions, help: '选择当前状态;休假登记、在外登记通过/销假会自动联动本状态,手工改其它状态不受影响。' },
     { section: '军衔职务' },
-    { key: 'category', label: '人员类别', type: 'select', required: true, options: function () { return dictLabels('personnel_category'); } },
+    { key: 'category', label: '人员类别', type: 'select', required: true, options: function () { return dictLabels('personnel_category'); }, help: '人员类别(如义务兵/军士/文职等);决定下方军衔/职级的可选范围。' },
     { key: 'rank', label: '军衔/职级', type: 'select', required: true, placeholder: '先选类别',
-      depends: { field: 'category', dict: 'rank', parentDict: 'personnel_category' } },
-    { key: 'post', label: '职务/岗位', type: 'select', required: true, options: function () { return dictLabels('personnel_post'); } },
-    { key: 'postDate', label: '任岗位时间', type: 'date' },
-    { key: 'entryDate', label: '入伍/入职日期', type: 'date', required: true },
-    { key: 'equivEntryDate', label: '相当入伍时间', type: 'date', required: true },
+      depends: { field: 'category', dict: 'rank', parentDict: 'personnel_category' },
+      help: '先选上方「人员类别」,本下拉只显示该类别下的军衔/职级;军衔晋升提醒按字典里的晋升年限规则自动推算。' },
+    { key: 'post', label: '职务/岗位', type: 'select', required: true, options: function () { return dictLabels('personnel_post'); }, help: '选择现任职务/岗位(选项可在「数据字典-职务岗位」维护)。' },
+    { key: 'postDate', label: '任岗位时间', type: 'date', help: '任现职的起始时间,用于任职时长参考。' },
+    { key: 'entryDate', label: '入伍/入职日期', type: 'date', required: true, help: '实际入伍/入职的日期,军龄与套改年限按此起算。' },
+    { key: 'equivEntryDate', label: '相当入伍时间', type: 'date', required: true, hint: '大学生士兵兵龄折算认定时间;早于入伍日期即折算加兵龄,军龄与军衔套改按此计算' },
     { section: '更多资料' },
     { key: 'nation', label: '民族', type: 'select', options: function () { return dictLabels('nation'); } },
     { key: 'bloodType', label: '血型', type: 'select', options: function () { return dictLabels('blood_type'); } },
-    { key: 'enlistPlace', label: '入伍所在地', type: 'region' },
-    { key: 'nativePlace', label: '籍贯所在地', type: 'region' },
-
-
-
+    { key: 'enlistPlace', label: '入伍所在地', type: 'region', help: '按省→市→区县三级选择入伍前户籍所在地。' },
+    { key: 'nativePlace', label: '籍贯所在地', type: 'region', help: '按省→市→区县三级选择籍贯。' },
     { key: 'onlyChild', label: '独生子女', type: 'select', options: function () { return dictLabels('only_child'); } },
-    { key: 'address', label: '详细地址', span: 'full', required: true, placeholder: '街道/门牌号等具体住址' },
+    { key: 'address', label: '详细地址', span: 'full', required: true, placeholder: '街道/门牌号等具体住址', help: '家庭住址的街道/门牌等详细信息;省市区由籍贯/入伍地字段记录。' },
     { section: '党团籍信息' },
-    { key: 'politicalStatus', label: '政治面貌', type: 'select', options: function () { return dictLabels('political_status'); } },
-    { key: 'partyApplyDate', label: '提交申请书时间', type: 'date' },
-    { key: 'partyActivistDate', label: '积极分子时间', type: 'date' },
-    { key: 'partyCandidateDate', label: '预备党员时间', type: 'date' },
-    { key: 'partyFullDate', label: '转正时间', type: 'date' },
-    { key: 'partyJoinDate', label: '入党/入团日期', type: 'date' },
-    { key: 'partyOrgLocation', label: '组织关系所在地', placeholder: '如:XX部队XX党委' },
+    { key: 'politicalStatus', label: '政治面貌', type: 'select', options: function () { return dictLabels('political_status'); }, help: '当前政治面貌(群众/共青团员/党员等);下方党务时间线按阶段逐项填写。' },
+    { key: 'partyApplyDate', label: '提交申请书时间', type: 'date', help: '首次向党组织提交入党申请书的日期。' },
+    { key: 'partyActivistDate', label: '积极分子时间', type: 'date', help: '被确定为入党积极分子的日期。' },
+    { key: 'partyCandidateDate', label: '预备党员时间', type: 'date', help: '被接收为预备党员的日期。' },
+    { key: 'partyFullDate', label: '转正时间', type: 'date', help: '预备党员转正的日期。' },
+    { key: 'partyJoinDate', label: '入党/入团日期', type: 'date', help: '加入党组织(或团组织)的日期。' },
+    { key: 'partyOrgLocation', label: '组织关系所在地', placeholder: '如:XX部队XX党委', help: '组织关系转接所在的党组织全称。' },
     { key: 'partyPost', label: '党内职务', type: 'select', options: function () { return dictLabels('party_post'); } },
     { key: 'partyRemark', label: '党团备注', type: 'textarea', span: 'full' },
     { section: '婚姻状况' },
-    { key: 'maritalStatus', label: '婚姻状况', type: 'select', options: function () { return dictLabels('marital_status'); } },
+    { key: 'maritalStatus', label: '婚姻状况', type: 'select', options: function () { return dictLabels('marital_status'); }, help: '当前婚姻状况;已婚/离婚时配合填写下方结婚/离婚日期。' },
     { key: 'marriageDate', label: '结婚日期', type: 'date' },
     { key: 'divorceDate', label: '离婚日期', type: 'date' },
     { key: 'followArmy', label: '是否随军', type: 'select', options: function () { return dictLabels('follow_army'); } },
-    { key: 'followArmyDate', label: '随军时间', type: 'date' },
-    { key: 'followArmyStatus', label: '随军条件', type: 'select', options: function () { var l = dictLabels('follow_army_status'); return l.length ? l : ['符合', '不符合', '未申请']; } },
+    { key: 'followArmyDate', label: '随军时间', type: 'date', help: '办理随军手续的时间。' },
+    { key: 'followArmyStatus', label: '随军条件', type: 'select', options: function () { var l = dictLabels('follow_army_status'); return l.length ? l : ['符合', '不符合', '未申请']; }, help: '随军条件认定情况;尚未申请可选「未申请」。' },
     { key: 'marriageRemark', label: '婚姻备注', type: 'textarea', span: 'full' },
     { section: '家庭信息' },
 { section: '任职经历' },
@@ -5842,17 +5943,17 @@ var equipmentCfg = {
   ],
   rowTitle: function (r) { return r.name; },
   form: [
-    { key: 'name', label: '装备名称', required: true },
-    { key: 'code', label: '装备编号' },
-    { key: 'identCode', label: '识别码' },
-    { key: 'category', label: '类别', type: 'select', options: function () { return dictLabels('equipment_category'); } },
-    { key: 'model', label: '型号' },
-    { key: 'status', label: '状态', type: 'select', required: true, options: function () { return dictLabels('equipment_status'); } },
-    { key: 'keeperIdCard', label: '保管人身份证', placeholder: '输入后自动带出姓名' },
+    { key: 'name', label: '装备名称', required: true, help: '装备的名称/型号称谓,列表与检索按此显示。' },
+    { key: 'code', label: '装备编号', help: '装备的编号/出厂号;枪支类别下本项为必填业务键,Excel 导入按编号匹配覆盖更新。' },
+    { key: 'identCode', label: '识别码', help: '非枪支装备的唯一识别码(如序列号);Excel 导入按识别码匹配覆盖更新。' },
+    { key: 'category', label: '类别', type: 'select', options: function () { return dictLabels('equipment_category'); }, help: '装备类别(枪支/大型装备/小型装备等);分组菜单按类别固定筛选。' },
+    { key: 'model', label: '型号', help: '装备的规格型号。' },
+    { key: 'status', label: '状态', type: 'select', required: true, options: function () { return dictLabels('equipment_status'); }, help: '当前状态(在装/维修/封存/报废等,选项可在字典维护)。' },
+    { key: 'keeperIdCard', label: '保管人身份证', placeholder: '输入后自动带出姓名', help: '填写保管人18位身份证号,自动校验并带出姓名;保管人须在本系统人员档案中存在。' },
     { key: 'keeperName', label: '保管人姓名', readonly: true, placeholder: '按身份证号自动获取' },
     { key: 'keeperId', type: 'hidden' },
-    { key: 'location', label: '存放位置', type: 'select', options: function () { return dictLabels('equipment_location'); } },
-    { key: 'equipDate', label: '装备时间', type: 'date' },
+    { key: 'location', label: '存放位置', type: 'select', options: function () { return dictLabels('equipment_location'); }, help: '装备存放位置(库室/点位,选项可在字典维护)。' },
+    { key: 'equipDate', label: '装备时间', type: 'date', help: '列装/配发到本单位的日期。' },
     { key: 'remark', label: '备注', type: 'textarea', span: 'full' }
   ],
   beforeSave: function (data) {
@@ -5970,17 +6071,17 @@ var materialCfg = {
   ],
   rowTitle: function (r) { return r.name; },
   form: [
-    { key: 'name', label: '物资名称', required: true },
+    { key: 'name', label: '物资名称', required: true, help: '物资名称,列表与检索按此显示。' },
     { key: 'category', label: '分类', type: 'select', options: function () { return dictLabels('material_category'); } },
-    { key: 'spec', label: '规格' },
-    { key: 'unit', label: '单位', placeholder: '个/箱/件…' },
-    { key: 'quantity', label: '数量', type: 'number', step: '0.01' },
-    { key: 'minQuantity', label: '库存预警下限', type: 'number', step: '0.01' },
-    { key: 'keeperIdCard', label: '责任人身份证', placeholder: '输入后自动带出姓名' },
+    { key: 'spec', label: '规格', help: '物资的规格/牌号,如 500ml/24支装。' },
+    { key: 'unit', label: '单位', placeholder: '个/箱/件…', help: '计量单位,如 个、箱、件、双。' },
+    { key: 'quantity', label: '数量', type: 'number', step: '0.01', help: '当前库存数量;出库/入库登记后由出入库流水维护,也可在此直接修正。' },
+    { key: 'minQuantity', label: '库存预警下限', type: 'number', step: '0.01', help: '库存数量低于该值时,列表数量列亮 ⚠ 提醒补库;不需要预警可留 0。' },
+    { key: 'keeperIdCard', label: '责任人身份证', placeholder: '输入后自动带出姓名', help: '填写责任人18位身份证号,自动校验并带出姓名;责任人须在本系统人员档案中存在。' },
     { key: 'keeperName', label: '责任人姓名', readonly: true, placeholder: '按身份证号自动获取' },
     { key: 'keeperId', type: 'hidden' },
     { key: 'location', label: '存放位置', type: 'select', options: function () { return dictLabels('material_location'); } },
-    { key: 'detailLocation', label: '详细存放点', placeholder: '如 A区3排2层' },
+    { key: 'detailLocation', label: '详细存放点', placeholder: '如 A区3排2层', help: '存放位置的库房内具体货位号。' },
     { key: 'remark', label: '备注', type: 'textarea', span: 'full' }
   ],
   beforeSave: function (data) {
@@ -6030,21 +6131,22 @@ var vehicleCfg = {
   rowTitle: function (r) { return r.plateNo; },
   form: [
     { section: '基本信息' },
-    { key: 'plateNo', label: '车牌号', required: true },
-    { key: 'vin', label: '车架号', placeholder: '17位车辆识别代码' },
-    { key: 'engineNo', label: '发动机号' },
-    { key: 'brand', label: '品牌', type: 'select', options: function () { return dictLabels('vehicle_brand'); } },
+    { key: 'plateNo', label: '车牌号', required: true, help: '车牌号码(如 军A·12345);列表按此显示,Excel 导入按车牌匹配覆盖更新。' },
+    { key: 'vin', label: '车架号', placeholder: '17位车辆识别代码', help: '车辆识别代码 VIN,17位字母数字组合,行驶证上可查。' },
+    { key: 'engineNo', label: '发动机号', help: '发动机编号,行驶证上可查。' },
+    { key: 'brand', label: '品牌', type: 'select', options: function () { return dictLabels('vehicle_brand'); }, help: '车辆品牌(字典维护);先选品牌,型号下拉才有效。' },
     { key: 'model', label: '型号', type: 'select', placeholder: '先选品牌',
-      depends: { field: 'brand', dict: 'vehicle_model', parentDict: 'vehicle_brand' } },
-    { key: 'type', label: '车型', type: 'select', options: function () { return dictLabels('vehicle_type'); } },
+      depends: { field: 'brand', dict: 'vehicle_model', parentDict: 'vehicle_brand' },
+      help: '先选上方「品牌」,本下拉只显示该品牌下的型号。' },
+    { key: 'type', label: '车型', type: 'select', options: function () { return dictLabels('vehicle_type'); }, help: '车辆类型(轿车/越野车/运输车等)。' },
     { key: 'color', label: '车身颜色' },
-    { key: 'status', label: '状态', type: 'select', required: true, options: function () { return dictLabels('vehicle_status'); } },
-    { key: 'driverIdCard', label: '驾驶员身份证', placeholder: '输入后自动带出姓名' },
+    { key: 'status', label: '状态', type: 'select', required: true, options: function () { return dictLabels('vehicle_status'); }, help: '车辆当前状态(在用/维修/封存/报废等)。' },
+    { key: 'driverIdCard', label: '驾驶员身份证', placeholder: '输入后自动带出姓名', help: '填写驾驶员18位身份证号,自动校验并带出姓名;驾驶员须在本系统人员档案中存在。' },
     { key: 'driverName', label: '驾驶员姓名', readonly: true, placeholder: '按身份证号自动获取' },
     { key: 'driverId', type: 'hidden' },
-    { key: 'seats', label: '核定人数', type: 'number', step: '1' },
-    { key: 'equipDate', label: '装备时间', type: 'date' },
-    { key: 'inspectionExpiry', label: '年检到期日', type: 'date' },
+    { key: 'seats', label: '核定人数', type: 'number', step: '1', help: '行驶证核定的载客人数(不含驾驶员按行驶证填写)。' },
+    { key: 'equipDate', label: '装备时间', type: 'date', help: '车辆列装/配发到本单位的日期。' },
+    { key: 'inspectionExpiry', label: '年检到期日', type: 'date', help: '年检到期日;进入仪表盘「近期事件」的证件/车辆提醒窗口后会在到期前自动提醒。' },
     { key: 'remark', label: '备注', type: 'textarea', span: 'full' },
     { section: '历史故障' }
   ],
@@ -6378,20 +6480,20 @@ var leaveCfg = {
   // 点击姓名 → 该人历史休假档案
   onView: function (rw, act) { openLeaveHistory(rw, act); },
   form: [
-    { key: 'idCard', label: '身份证号', required: true, placeholder: '输入后自动带出姓名' },
+    { key: 'idCard', label: '身份证号', required: true, placeholder: '输入后自动带出姓名', help: '填写休假人员18位身份证号,自动校验并带出姓名;须为本系统在册人员。' },
     { key: 'personnelName', label: '姓名', readonly: true, placeholder: '按身份证号自动获取' },
     { key: 'personnelId', type: 'hidden', required: true },
-    { key: 'year', label: '休假年度', type: 'number', required: true, min: '1990', max: '2100', step: '1', placeholder: '如 2026' },
-    { key: 'leaveType', label: '休假类型', type: 'select', required: true, options: function () { return dictLabels('leave_type'); } },
-    { key: 'startDate', label: '开始日期', type: 'date', required: true },
-    { key: 'days', label: '基本天数', type: 'number', step: '0.5', required: true, placeholder: '不含路途和节假日' },
-    { key: 'travelDays', label: '路途天数', type: 'number', step: '0.5', placeholder: '每年度限一次' },
-    { key: 'holidayName', label: '节假日', type: 'select', options: function () { return dictLabels('holiday_type'); } },
-    { key: 'holidayDays', label: '节假日加假', type: 'number', step: '0.5', placeholder: '手动填写' },
-    { key: 'endDate', label: '结束日期', type: 'date', placeholder: '自动计算', readonly: true },
-    { key: 'totalDays', label: '总天数', readonly: true, placeholder: '自动计算' },
-    { key: 'reason', label: '事由' },
-    { key: 'leaveLocation', label: '休假地点', placeholder: '如：北京市', span: 'full' },
+    { key: 'year', label: '休假年度', type: 'number', required: true, min: '1990', max: '2100', step: '1', placeholder: '如 2026', help: '本条休假所属的年度;休假计划与年度统计按此归口。' },
+    { key: 'leaveType', label: '休假类型', type: 'select', required: true, options: function () { return dictLabels('leave_type'); }, help: '休假类别(年休假/探亲假/事假等,字典可维护)。' },
+    { key: 'startDate', label: '开始日期', type: 'date', required: true, help: '休假开始日期;保存后人员状态自动联动为「休假」,销假后恢复。' },
+    { key: 'days', label: '基本天数', type: 'number', step: '0.5', required: true, placeholder: '不含路途和节假日', help: '不含路途与节假日的休假天数,支持 0.5;结束日期按 开始+基本+路途+节假日 自动推算。' },
+    { key: 'travelDays', label: '路途天数', type: 'number', step: '0.5', placeholder: '每年度限一次', help: '往返路途天数,每个休假年度通常只计一次;不计则为空。' },
+    { key: 'holidayName', label: '节假日', type: 'select', options: function () { return dictLabels('holiday_type'); }, help: '休假区间覆盖的法定节假日名称;起始日期落在节假日内会自动带出。' },
+    { key: 'holidayDays', label: '节假日加假', type: 'number', step: '0.5', placeholder: '手动填写', help: '休假期间跨越的法定节假日天数(加假不计入基本天数)。' },
+    { key: 'endDate', label: '结束日期', type: 'date', placeholder: '自动计算', readonly: true, help: '由 开始日期+基本天数+路途天数+节假日天数 自动推算,不可手改。' },
+    { key: 'totalDays', label: '总天数', readonly: true, placeholder: '自动计算', help: '基本+路途+节假日 合计天数,自动计算。' },
+    { key: 'reason', label: '事由', help: '休假事由简述,如 探亲、回家。' },
+    { key: 'leaveLocation', label: '休假地点', placeholder: '如：北京市', span: 'full', help: '休假去向地点,便于紧急联系;可不填。' },
     { key: 'remark', label: '备注', type: 'textarea', span: 'full' }
   ],
   beforeSave: function (data) {
@@ -6486,11 +6588,11 @@ var absenceCfg = {
     { key: 'del', label: '删除', danger: true }
   ],
   form: [
-    { key: 'idCard', label: '身份证号', required: true, placeholder: '输入后自动带出姓名' },
+    { key: 'idCard', label: '身份证号', required: true, placeholder: '输入后自动带出姓名', help: '填写在外人员18位身份证号,自动校验并带出姓名;须为本系统在册人员。' },
     { key: 'personnelName', label: '姓名', readonly: true, placeholder: '按身份证号自动获取' },
     { key: 'personnelId', type: 'hidden', required: true },
-    { key: 'reason', label: '在外事由', type: 'select', required: true, options: function () { return dictLabels('absence_reason'); } },
-    { key: 'leaveDate', label: '离开单位日期', type: 'date', required: true },
+    { key: 'reason', label: '在外事由', type: 'select', required: true, options: function () { return dictLabels('absence_reason'); }, help: '离开单位的事由(出差/学习/培训/借调等);保存后人员状态自动联动。' },
+    { key: 'leaveDate', label: '离开单位日期', type: 'date', required: true, help: '实际离开单位的日期;尚未到期的预登记到日期后自动生效。' },
     { key: 'expectedReturnDate', label: '预计返回日期', type: 'date', hint: '可留空表示返期未定;到期未归可在列表点「延期」顺延' },
     { key: 'remark', label: '备注', type: 'textarea', span: 'full', placeholder: '如:前往地点、承办事项等' }
   ],
@@ -6529,18 +6631,18 @@ var phoneCfg = {
   rowTitle: function (r) { return r.personnelName + ' · ' + (r.brand || '') + ' ' + (r.model || ''); },
   delTip: function (r) { return '确定删除「' + r.personnelName + '」的「' + (r.brand || '') + (r.model || '') + '」吗?'; },
   form: [
-    { key: 'idCard', label: '身份证号', required: true, placeholder: '输入后自动带出姓名' },
+    { key: 'idCard', label: '身份证号', required: true, placeholder: '输入后自动带出姓名', help: '填写使用人18位身份证号,自动校验并带出姓名;一人一台设备(按人匹配)。' },
     { key: 'personnelName', label: '姓名', readonly: true, placeholder: '按身份证号自动获取' },
     { key: 'personnelId', type: 'hidden', required: true },
-    { key: 'deviceType', label: '设备类型', type: 'select', required: true, options: function () { return dictLabels('device_type'); } },
+    { key: 'deviceType', label: '设备类型', type: 'select', required: true, options: function () { return dictLabels('device_type'); }, help: '设备类型(智能手机/功能机等,字典可维护)。' },
     { key: 'brand', label: '品牌', type: 'select', required: true, options: function () { return dictLabels('phone_brand'); } },
     { key: 'model', label: '型号', placeholder: '如 小米17 Pro' },
-    { key: 'serialNo', label: '序列号', placeholder: '设备SN码' },
-    { key: 'imei1', label: 'IMEI1', placeholder: '15位国际移动设备识别码' },
-    { key: 'imei2', label: 'IMEI2', placeholder: '双卡设备的第二码' },
-    { key: 'phoneNumber', label: '手机号', placeholder: '该设备使用的号码' },
+    { key: 'serialNo', label: '序列号', placeholder: '设备SN码', help: '设备出厂序列号 SN,包装盒或「设置-关于手机」可查。' },
+    { key: 'imei1', label: 'IMEI1', placeholder: '15位国际移动设备识别码', help: '国际移动设备识别码,拨号盘输入 *#06# 可查,15位数字。' },
+    { key: 'imei2', label: 'IMEI2', placeholder: '双卡设备的第二码', help: '双卡设备的第二个 IMEI 码;单卡设备留空。' },
+    { key: 'phoneNumber', label: '手机号', placeholder: '该设备使用的号码', help: '该设备在用的手机号码;人员档案的手机号由本字段自动带出。' },
     { key: 'purchaseDate', label: '购置日期', type: 'date' },
-    { key: 'status', label: '状态', type: 'select', required: true, options: function () { return dictLabels('device_status'); } },
+    { key: 'status', label: '状态', type: 'select', required: true, options: function () { return dictLabels('device_status'); }, help: '设备当前状态(在用/维修/停用等)。' },
     { key: 'remark', label: '备注', type: 'textarea', span: 'full' }
   ],
   beforeSave: function (data) {
@@ -6594,12 +6696,12 @@ var fitnessCfg = {
   // 点击姓名或身份证号 → 体能档案大窗口(3D人体+基本信息+走势)
   onView: function (rw, act) { openPersonProfile(rw, act); },
   form: [
-    { key: 'testDate', label: '考核日期', type: 'date', required: true },
-    { key: 'idCard', label: '身份证号', required: true, placeholder: '输入后自动带出姓名/年龄' },
+    { key: 'testDate', label: '考核日期', type: 'date', required: true, help: '本次考核的日期;按考核当日与出生日期计算年龄,决定评分矩阵适用的年龄段。' },
+    { key: 'idCard', label: '身份证号', required: true, placeholder: '输入后自动带出姓名/年龄', help: '填写参训人员18位身份证号,自动带出姓名并按考核日期计算年龄。' },
     { key: 'personnelName', label: '姓名', readonly: true, placeholder: '按身份证号自动获取' },
     { key: 'age', label: '年龄', readonly: true, placeholder: '按考核日期计算' },
     { key: 'personnelId', type: 'hidden', required: true },
-    { key: 'item', label: '考核项目', type: 'select', required: true, options: function () { return Object.keys(FITNESS_MATRIX_CACHE); } },
+    { key: 'item', label: '考核项目', type: 'select', required: true, options: function () { return Object.keys(FITNESS_MATRIX_CACHE); }, help: '考核项目来自「体能标准」的评分矩阵;每个项目按年龄段对照达标值换算分数。' },
     { key: 'score', label: '成绩', placeholder: "如 12'30 或 45 次", hint: '输入后自动算分数和评定' },
     { key: 'points', label: '分数', readonly: true, placeholder: '自动计算' },
     { key: 'grade', label: '评定', readonly: true, placeholder: '自动计算' },
@@ -6741,15 +6843,15 @@ var militaryCfg = {
   ],
   rowTitle: function (r) { return r.personnelName + ' · ' + (r.item || ''); },
   form: [
-    { key: 'idCard', label: '身份证号', required: true, placeholder: '输入后自动带出姓名' },
+    { key: 'idCard', label: '身份证号', required: true, placeholder: '输入后自动带出姓名', help: '填写受考人员18位身份证号,自动校验并带出姓名;须为本系统在册人员。' },
     { key: 'personnelName', label: '姓名', readonly: true, placeholder: '按身份证号自动获取' },
     { key: 'personnelId', type: 'hidden', required: true },
     { key: 'category', label: '考核类别', type: 'select', options: function () { return dictLabels('military_type'); } },
-    { key: 'item', label: '考核项目', required: true, placeholder: '如:军事理论、射击、战术基础动作' },
-    { key: 'score', label: '成绩', placeholder: '如:92分、良好、48环' },
+    { key: 'item', label: '考核项目', required: true, placeholder: '如:军事理论、射击、战术基础动作', help: '考核课目名称,按本单位考核方案填写。' },
+    { key: 'score', label: '成绩', placeholder: '如:92分、良好、48环', help: '原始成绩,可为分数、评定等级或环数等,按课目要求填写。' },
     { key: 'points', label: '分数(0-100)', type: 'number', step: '0.5', hint: '填写后自动评定等级,可手动修改' },
     { key: 'grade', label: '评定', type: 'select', options: function () { return dictLabels('fitness_grade').length ? dictLabels('fitness_grade') : ['优秀', '良好', '及格', '不及格']; } },
-    { key: 'testDate', label: '考核日期', type: 'date', required: true },
+    { key: 'testDate', label: '考核日期', type: 'date', required: true, help: '本次军事考核的日期。' },
     { key: 'remark', label: '备注', type: 'textarea', span: 'full' }
   ],
   formSetup: function (form, row) {
@@ -7523,11 +7625,12 @@ function dictView() {
     }).map(function (d) { return d.dictLabel; });
 
     var fields = [
-      { key: 'dictLabel', label: '选项内容', required: true },
+      { key: 'dictLabel', label: '选项内容', required: true, help: '下拉选项显示的文字,保存后各业务表单的选项即随之更新。' },
       { key: '_parent', label: '上级', type: 'select', options: function () { return parentOptions; },
-        placeholder: parentTypeForForm === currentType ? '无(顶级)' : ('请选择' + ((typeGroup(parentTypeForForm) || {}).name || '')) },
+        placeholder: parentTypeForForm === currentType ? '无(顶级)' : ('请选择' + ((typeGroup(parentTypeForForm) || {}).name || '')),
+        help: '该项挂在哪个上级之下(如 军衔挂在人员类别下);选「无(顶级)」表示本类型顶级项。' },
       { key: 'sort', label: '排序号', type: 'number', step: '1', hint: '数字越小越靠前；也可在列表中拖动调整' },
-      { key: 'enabled', label: '状态', type: 'select', required: true, options: [{ v: '1', l: '启用' }, { v: '0', l: '停用' }] },
+      { key: 'enabled', label: '状态', type: 'select', required: true, options: [{ v: '1', l: '启用' }, { v: '0', l: '停用' }], help: '停用后不再出现在下拉选项中,历史数据里已填的值保留不变。' },
       { key: 'remark', label: '备注', span: 'full' }
     ];
     if (!hasHierarchy) fields.splice(1, 1); // 该类型尚无下级时不显示上级选择
@@ -8968,10 +9071,11 @@ function settingsView(initialTab) {
     return { box: box, body: body };
   }
   function field(label, el, hint) {
+    var lb = h('label', { text: label, style: 'display:block;font-size:13px;color:var(--c-sub, #66788c);margin-bottom:8px' });
+    if (hint) attachFieldHelp(lb, hint); // 设置页说明同样改为问号悬停气泡
     return h('div', { class: 'form-item', style: 'margin:0' },
-      h('label', { text: label, style: 'display:block;font-size:13px;color:var(--c-sub, #66788c);margin-bottom:8px' }),
-      el,
-      hint ? h('div', { style: 'font-size:12px;color:var(--c-muted, #8a97a8);margin-top:4px', text: hint }) : null);
+      lb,
+      el);
   }
   function txt(key, ph) {
     var i = h('input', { type: 'text', placeholder: ph || '', style: 'width:100%;height:32px;padding:0 10px;border:1px solid #c5cdd8;border-radius:4px' });
@@ -10192,18 +10296,18 @@ var itemLoanCfg = {
     } }
   ],
   form: [
-    { key: 'itemName', label: '物品名称', required: true },
-    { key: 'specification', label: '规格型号' },
-    { key: 'quantity', label: '数量', type: 'number', required: true, min: 0.01, max: 999999999.99, step: '0.01' },
-    { key: 'unit', label: '物品单位', required: true },
-    { key: 'borrowerUnit', label: '借用人单位' },
-    { key: 'borrowerName', label: '借用人', required: true },
-    { key: 'borrowerIdCard', label: '借用人身份证号' },
-    { key: 'borrowerPhone', label: '借用人联系方式' },
-    { key: 'registrationDepartment', label: '登记单位', required: true },
-    { key: 'handlerId', label: '经手人', type: 'personnel', placeholder: '(不指定)' },
+    { key: 'itemName', label: '物品名称', required: true, help: '出借物品的名称。' },
+    { key: 'specification', label: '规格型号', help: '物品的规格/型号,便于归还核对。' },
+    { key: 'quantity', label: '数量', type: 'number', required: true, min: 0.01, max: 999999999.99, step: '0.01', help: '本次借出的数量。' },
+    { key: 'unit', label: '物品单位', required: true, help: '计量单位,如 台、个、套。' },
+    { key: 'borrowerUnit', label: '借用人单位', help: '借用方单位名称(自由填写,如兄弟单位/地方单位)。' },
+    { key: 'borrowerName', label: '借用人', required: true, help: '借用经办人姓名。' },
+    { key: 'borrowerIdCard', label: '借用人身份证号', help: '借用人身份证号,便于登记备案。' },
+    { key: 'borrowerPhone', label: '借用人联系方式', help: '借用人电话,超期未还时便于催还。' },
+    { key: 'registrationDepartment', label: '登记单位', required: true, help: '办理本次借出登记的单位名称。' },
+    { key: 'handlerId', label: '经手人', type: 'personnel', placeholder: '(不指定)', help: '本单位经手该笔借还的人员;从下拉搜索选择,可不指定。' },
     { key: 'handlerIdCard', label: '经手人身份证号', readonly: true },
-    { key: 'borrowDate', label: '借出日期', type: 'date', required: true },
+    { key: 'borrowDate', label: '借出日期', type: 'date', required: true, help: '物品实际借出的日期;超期未还会在列表提醒。' },
     { key: 'remark', label: '用途备注', type: 'textarea', span: 'full' }
   ],
   formSetup: setupItemLoanForm,
@@ -10236,14 +10340,14 @@ function deRatingOptions() {
 
 function doubleExcellenceFields() {
   return [
-    { key: 'year', label: '年份', type: 'number', min: 1900, max: 9999, required: true },
+    { key: 'year', label: '年份', type: 'number', min: 1900, max: 9999, required: true, help: '评比所属年度;年度视图按此归口。' },
     { key: 'quarter', label: '季度', type: 'select', options: [
       { v: '1', l: '第一季度' }, { v: '2', l: '第二季度' }, { v: '3', l: '第三季度' }, { v: '4', l: '第四季度' }
     ], required: true },
     { key: 'personnelName', label: '姓名', readonly: true, required: true },
-    { key: 'idCard', label: '身份证号码', required: true },
-    { key: 'rating', label: '评定', type: 'select', options: function () { return deRatingOptions(); }, required: true },
-    { key: 'ratingDate', label: '评比日期', type: 'date', required: true },
+    { key: 'idCard', label: '身份证号码', required: true, help: '填写参评人员身份证号,自动反查带出姓名;须为本系统在册人员。' },
+    { key: 'rating', label: '评定', type: 'select', options: function () { return deRatingOptions(); }, required: true, help: '本季度评比结论(好/中/一般等,选项可在字典维护);年度视图汇总各季度结果。' },
+    { key: 'ratingDate', label: '评比日期', type: 'date', required: true, help: '评比结论确定的日期。' },
     { key: 'personnelId', type: 'hidden' }
   ];
 }
@@ -10781,11 +10885,11 @@ function annualRatingOptions() {
 
 function annualAppraisalFields() {
   return [
-    { key: 'year', label: '年度', type: 'number', min: 1900, max: 9999, required: true },
+    { key: 'year', label: '年度', type: 'number', min: 1900, max: 9999, required: true, help: '考评所属年度;年度视图按此归口。' },
     { key: 'personnelName', label: '姓名', readonly: true, required: true },
-    { key: 'idCard', label: '身份证号码', required: true },
-    { key: 'rating', label: '评定', type: 'select', options: function () { return annualRatingOptions(); }, required: true },
-    { key: 'ratingDate', label: '考评日期', type: 'date', required: true },
+    { key: 'idCard', label: '身份证号码', required: true, help: '填写参评人员身份证号,自动反查带出姓名;须为本系统在册人员。' },
+    { key: 'rating', label: '评定', type: 'select', options: function () { return annualRatingOptions(); }, required: true, help: '年度考评结论(优秀/称职/不称职等,选项可在字典维护)。' },
+    { key: 'ratingDate', label: '考评日期', type: 'date', required: true, help: '考评结论确定的日期。' },
     { key: 'personnelId', type: 'hidden' }
   ];
 }
@@ -10852,12 +10956,12 @@ var leavePlanCfg = {
   rowTitle: function (r) { return r.personnel_name; },
   delTip: function (r) { return '确定删除「' + (r.personnel_name || '') + '」的这条休假计划吗?删除后不可恢复。'; },
   form: [
-    { key: 'personnelId', label: '人员', type: 'personnel', required: true },
-    { key: 'year', label: '年度', required: true, placeholder: '如 2026' },
+    { key: 'personnelId', label: '人员', type: 'personnel', required: true, help: '从下拉选择人员,可点旁侧「选择」按钮按姓名/身份证/单位搜索。' },
+    { key: 'year', label: '年度', required: true, placeholder: '如 2026', help: '休假安排所属年度;与实际休假登记分开统计。' },
     { key: 'leaveType', label: '休假类型', type: 'select', required: true, options: function () { return dictLabels('leave_type'); } },
-    { key: 'startDate', label: '开始日期', type: 'date', required: true },
-    { key: 'endDate', label: '结束日期', type: 'date', required: true },
-    { key: 'days', label: '天数', type: 'number', required: true },
+    { key: 'startDate', label: '开始日期', type: 'date', required: true, help: '计划休假的开始日期;本表为年度安排,实际执行在「休假登记」记录。' },
+    { key: 'endDate', label: '结束日期', type: 'date', required: true, help: '计划休假结束日期;不能早于开始日期。' },
+    { key: 'days', label: '天数', type: 'number', required: true, help: '计划休假天数(不含路途)。' },
     { key: 'remark', label: '备注', type: 'textarea', span: 'full' }
   ]
 };

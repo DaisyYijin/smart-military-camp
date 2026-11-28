@@ -14,7 +14,8 @@ function definition(name) {
   return match[0];
 }
 const names = ['$', '$all', 'h', 'esc', 'openModal', 'parseCalendarDay', 'formatCalendarDay',
-  'makeDateField', 'buildForm', 'attachPersonnelAvatar', 'attachColumnResize', 'aug1EasterEgg', 'makeupView', 'martyrEasterEgg', 'oct1EasterEgg', 'lateNightCare', 'openMessageCenter', 'openMessageCompose', 'setupPersonLookup', 'setupLeaveAutoCalc', 'saveSubRecordBatch',
+  'makeDateField', 'buildForm', 'helpTip', 'showFieldHelp', 'hideFieldHelp', 'repositionFieldHelp', 'attachFieldHelp', 'fieldHelpText',
+  'attachPersonnelAvatar', 'attachColumnResize', 'aug1EasterEgg', 'makeupView', 'martyrEasterEgg', 'oct1EasterEgg', 'lateNightCare', 'openMessageCenter', 'openMessageCompose', 'setupPersonLookup', 'setupLeaveAutoCalc', 'saveSubRecordBatch',
   'crudView', 'buildTrendChart', 'preferenceKey', 'importRuleText', 'importFileErrorMessage', 'importResultSummary', 'openImportResultModal', 'dashMigrate', 'markDashDriverLayout', 'dashDriverLayout', 'dashboardView', 'openChangePassword', 'subRecordsPanel',
   'makeDropdown', 'itemLoanStatus', 'setupItemLoanForm', 'openItemLoanDetail', 'openItemLoanReturn', 'fmtSize', 'backupView',
   'dictItems', 'dictView', 'settingsView', 'readPersonnelRouteFilters', 'kindsForDim', 'dashCardLabel',
@@ -236,7 +237,8 @@ test('leave management exposes optional leave location for entry and display', (
   assert.match(fields, /key: 'leaveLocation', label: '休假地点', render: function \(r\) \{ return r\.leaveLocation \|\| '—'; \}/);
   const form = fields.slice(fields.indexOf('form: ['));
   assert.ok(form.indexOf("{ key: 'leaveLocation'") > form.indexOf("{ key: 'reason'"), 'location follows reason');
-  assert.match(form, /\{ key: 'reason', label: '事由' \}/, 'reason uses a standard-width field');
+  // 字段可带 help 帮助文案属性
+  assert.match(form, /\{ key: 'reason', label: '事由'[,}]/, 'reason uses a standard-width field');
 });
 
 test('vehicle management exposes inline fault history rows and binds them to the vehicle endpoint', async () => {
@@ -320,6 +322,39 @@ test('buildForm creates actual password inputs and preserves leading/trailing sp
   const h = harness(); const form = h.form([{ key: 'password', label: '密码', type: 'password', required: true }, { key: 'name', label: '姓名' }]);
   assert.equal(form.inputs.password.type, 'password'); form.inputs.password.value = '  secret  '; form.inputs.name.value = ' 名字 ';
   assert.deepEqual(plain(form.get()), { password: '  secret  ', name: '名字' });
+});
+
+test('form fields attach a ? help bubble that stays inside the viewport', () => {
+  const h = harness();
+  const form = h.form([
+    { key: 'dept', label: '编制单位', type: 'dept', required: true },
+    { key: 'idCard', label: '身份证号', required: true, hint: '输入后自动校验', help: '显式帮助优先于 hint' },
+    { key: 'plain', label: '普通项' }
+  ]);
+  const icons = h.host.querySelectorAll('.form-help');
+  assert.equal(icons.length, 3, 'every field gets a help icon');
+  // 量尺寸/位置所需的最小 DOM 桩:气泡 120x40,图标在窗口右下角,制造越界场景
+  const proto = Object.getPrototypeOf(h.host);
+  Object.defineProperty(proto, 'offsetWidth', { get() { return 120; }, configurable: true });
+  Object.defineProperty(proto, 'offsetHeight', { get() { return 40; }, configurable: true });
+  proto.getBoundingClientRect = function () { return { left: 1270, top: 880, width: 14, height: 14, right: 1284, bottom: 894 }; };
+  const icon = icons[1];
+  icon.dispatch('mouseenter');
+  const tip = h.document.querySelector('.form-help-tip');
+  assert.ok(tip, 'bubble created in document.body');
+  assert.equal(tip.style.display, 'block');
+  assert.equal(tip.textContent, '显式帮助优先于 hint', 'explicit help wins over hint');
+  // 右缘收位:1280-120-8 = 1152
+  assert.equal(tip.style.left, '1152px', 'right edge clamps into the viewport');
+  // 底部放不下翻到图标上方:880-40-8 = 832
+  assert.equal(tip.style.top, '832px', 'flips above when the bottom overflows');
+  icon.dispatch('mouseleave');
+  assert.equal(tip.style.display, 'none', 'hides on mouseleave');
+  // 类型推导默认文案:部门下拉含"从单位树",普通文本兜底
+  icons[0].dispatch('mouseenter');
+  assert.match(tip.textContent, /从单位树/);
+  icons[2].dispatch('mouseenter');
+  assert.match(tip.textContent, /直接填写/);
 });
 
 for (const list of [false, true]) test(`person lookup ${list ? 'leave' : 'generic'} clears immediately and rejects stale/pending/tampered matches`, async () => {
@@ -560,7 +595,8 @@ function itemLoans(departments = [{ id: 3, name: '一连', depth: 0 }]) {
   h.c.Ctx.personnelOptions = [];
   const attach = vm.runInContext(`(${definition('attachPersonPick')})`, h.c);
   h.c.attachPersonPick = (el, callback) => {
-    assert.equal(el.parentElement.querySelector('label').textContent, '经手人', 'only the handler may attach a personnel picker');
+    // 标签尾部可能带帮助图标"?",忽略后比较
+    assert.equal(el.parentElement.querySelector('label').textContent.replace(/\?$/, ''), '经手人', 'only the handler may attach a personnel picker');
     assert.equal(el.classList.contains('dd'), true, 'reuse the personnel dropdown');
     attach(el, callback);
   };
@@ -768,7 +804,8 @@ test('item loan handler dropdown and picker submit only the chosen ID without ch
   const handlerCard = form.inputs.handlerIdCard;
   assert.equal(handlerCard.tagName, 'INPUT');
   assert.equal(handlerCard.readOnly, true);
-  assert.equal(handlerCard.closest('.form-item').querySelector('label').textContent, '经手人身份证号');
+  // 标签尾部带帮助图标"?",忽略后比较
+  assert.equal(handlerCard.closest('.form-item').querySelector('label').textContent.replace(/\?$/, ''), '经手人身份证号');
   assert.equal(handlerCard.value, '');
   const borrower = { borrowerName: '独立借用人', borrowerIdCard: '000-外来证件', borrowerPhone: '000-ext', borrowerUnit: '外部单位' };
   fillLoan(h, borrower);
